@@ -1,0 +1,104 @@
+# M933 Configurator
+
+An unofficial configurator for the **Redragon M933-ULT** wireless gaming mouse, for Windows, written from scratch in one C# file. It talks to the mouse over USB HID directly and doesn't need Redragon's software.
+
+> Not affiliated with or endorsed by Redragon. The protocol was worked out by reading the mouse's settings memory while changing one setting at a time in Redragon's app. Use at your own risk: the app backs up your settings before big changes, but you are writing to your mouse's memory.
+
+## Features
+
+- **DPI and polling rate:** up to 8 DPI stages with colours, and polling rates from 125 to 8000 Hz.
+- **Sensor settings:** mode, lift-off distance, High Performance mode, ripple control, angle snap, motion sync, debounce time and sleep time.
+- **Buttons:** remap the 5 buttons to any of these:
+  - a mouse button;
+  - DPI loop, DPI up or DPI down;
+  - scroll up, down, left or right;
+  - fire key (rapid left click);
+  - a keyboard shortcut;
+  - a media key;
+  - a macro;
+  - polling rate switch;
+  - DPI lock;
+  - disabled.
+
+  Left click can't be removed from every button, so you can't lock yourself out.
+- **Macro recorder:** up to 70 steps, with a fixed delay or your real timing. A macro plays once, a set number of times, while held, or until the button is pressed again.
+- **Auto rate:** switches to your gaming rate while a fullscreen game is in front and a lower rate otherwise, to save battery. On the USB cable it uses a separate cable rate.
+- **Quick presets:** three one-click presets for rate, mode, motion sync and sleep. Each one can be changed with its ⚙ button.
+- **Battery:** the percent is worked out from the voltage, the same way Redragon's driver does it (a 21-point table plus smoothing). It reads only right after the mouse moves, so an idle mouse is never woken. It shows in the tray with low-battery warnings and keeps a battery log.
+- **Live test:** a polling-rate meter using raw input.
+- **Backup:** back up and restore settings, and reset to factory defaults.
+- **CLI:** `M933cli.exe` for scripting.
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `configurator/M933.cs` | The whole app: the WinForms GUI and the CLI in one file. |
+| `configurator/M933.exe`, `M933cli.exe` | Built app and CLI. |
+| `configurator/install-m933.ps1` | Installs to Program Files and registers scheduled tasks so the app runs as admin without a prompt. Run it as administrator; run it with `-Remove` to uninstall. |
+| `configurator/M933Meter.exe`, `setup-8k-meter.ps1` | Separate accurate 8 kHz meter. |
+| `configurator/dumps/` | Memory dumps taken while changing one setting at a time. This is how the protocol was decoded. |
+| `native/` | Small tools that count HID and raw-input reports. |
+| `index.html` | A browser-based mouse polling-rate tester. |
+| `backup/` | Scripts that add the OM76 sensor to the Mode Select and LOD lists in Redragon's app. |
+
+## Build
+
+You only need the .NET Framework 4 compiler that comes with Windows:
+
+```powershell
+cd configurator
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:winexe /out:M933.exe M933.cs
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:exe /out:M933cli.exe M933.cs
+```
+
+Optionally, put an icon named `redragon.ico` next to the exe to use it as the window and tray icon.
+
+## Install
+
+Run this from an administrator PowerShell:
+
+```powershell
+.\configurator\install-m933.ps1
+```
+
+Settings, the battery log and backups are kept in `%APPDATA%\M933`.
+
+## CLI
+
+```
+M933cli.exe list              # find the mouse
+M933cli.exe info              # connection, rate and sensor settings
+M933cli.exe rate [hz]         # read or set the polling rate
+M933cli.exe battery           # raw battery reply, plus the percent from the voltage
+M933cli.exe dump [file] [len] # dump settings memory (len in hex)
+```
+
+The wireless mouse answers only for about 10 seconds after it last moved, so keep it moving while you run commands.
+
+## Protocol notes
+
+USB IDs: VID `3554`. PID `FB35` is the 2.4 GHz receiver and `FB36` is the USB cable.
+
+Packets are 17 bytes on the vendor HID collection:
+
+```
+08 cmd 00 addrHi addrLo len data[10] check
+```
+
+The check byte makes the 16 bytes before it sum to `0x55`.
+
+| Command | Meaning |
+|---|---|
+| `0x08` | Read memory. |
+| `0x07` | Write memory. |
+| `0x04` | Read the battery. The reply data is percent, a charging flag and the voltage in mV. |
+
+| Address | Contents |
+|---|---|
+| `0x000–0x0C0` | Settings. Most values are stored as `[value, 0x55 − value]` pairs. |
+| `0x060–0x073` | Button slots, 4 bytes each: `[type, a, b, check]`. |
+| `0x100–0x2FF` | Key-combo and media-key blocks, `0x20` bytes per button. |
+| `0x300–0x1AFF` | Macros, `0x180` bytes per button. |
+
+The full encodings are in comments in `M933.cs`.
