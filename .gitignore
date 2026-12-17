@@ -1,0 +1,13 @@
+# Personal data from this PC and mouse (the app keeps its live copies in %APPDATA%\M933)
+configurator/settings.ini
+configurator/battery-log.csv
+configurator/flash-backup-*.bin
+configurator/backups/
+
+# Redragon's own files: not ours to publish
+configurator/redragon.ico
+backup/driver_sensor.h.orig
+backup/unlock-result.txt
+
+# Old builds
+native/*.old.exe
