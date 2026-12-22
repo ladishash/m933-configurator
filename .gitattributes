@@ -1,2 +1,0 @@
-# cmd.exe needs Windows line endings
-*.cmd text eol=crlf

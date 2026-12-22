@@ -20,16 +20,16 @@ The screenshots show sample data, including the Live test readings.
 
 You need the Redragon M933-ULT and 64-bit Windows 10 or 11. Nothing else has to be installed.
 
-1. Download `M933-Configurator-<version>.zip` from the [latest release](https://github.com/ladishash/m933-configurator/releases/latest) and extract the whole zip to a folder.
-2. Close Redragon's own app if it is running, so the two don't write to the mouse at once.
-3. Double-click `Install.cmd` and approve the Windows administrator prompt.
+1. Close Redragon's own app if it is running, so the two don't write to the mouse at once.
+2. Download `M933-Setup-<version>.exe` from the [latest release](https://github.com/ladishash/m933-configurator/releases/latest).
+3. Run it, choose Install and approve the Windows administrator prompt.
 
 After that, M933 opens from the Desktop or the Start menu with no prompt. It runs as administrator because Windows only gives the Live test enough priority to count a full 8000 Hz that way.
 
-Windows may warn about an unknown publisher, because the app isn't code-signed.
+Windows may warn about an unknown publisher: see the [code signing policy](#code-signing-policy).
 
-- **Update:** extract the new version and run its `Install.cmd`. Your settings are kept.
-- **Uninstall:** run `Uninstall.cmd`. Settings, the battery log and backups stay in `%APPDATA%\M933`.
+- **Update:** run the new version's Setup. Your settings are kept.
+- **Uninstall:** remove M933 in Windows Settings > Apps > Installed apps. Settings, the battery log and backups stay in `%APPDATA%\M933`.
 
 ## Features
 
@@ -61,12 +61,14 @@ Windows may warn about an unknown publisher, because the app isn't code-signed.
 | Path | What it is |
 |---|---|
 | `configurator/M933.cs` | The whole app: the WinForms GUI and the CLI in one file. |
-| `configurator/M933.exe`, `M933cli.exe` | Built app and CLI. |
-| `configurator/Install.cmd`, `Uninstall.cmd` | Double-click to install, update or remove the app. |
-| `configurator/install-m933.ps1` | What those two run: it installs to Program Files and registers scheduled tasks so the app runs as admin without a prompt. |
-| `configurator/M933Meter.exe`, `setup-8k-meter.ps1` | Separate accurate 8 kHz meter. |
+| `configurator/Setup.cs` | The installer. It carries the built app and runs `install-m933.ps1`. |
+| `configurator/install-m933.ps1` | Installs to Program Files and registers scheduled tasks so the app runs as admin without a prompt. |
+| `configurator/setup-8k-meter.ps1` | Sets up the separate accurate 8 kHz meter for Windows accounts that aren't administrators. |
+| `build.ps1` | Builds everything. |
+| `tests/setup.ps1` | Installs, starts, updates and removes M933 on a clean machine. GitHub runs it on every change. |
+| `art/` | Scripts that draw the mouse picture and the icon. |
 | `configurator/dumps/` | Memory dumps taken while changing one setting at a time. This is how the protocol was decoded. |
-| `native/` | Small tools that count HID and raw-input reports. |
+| `native/` | Small tools that count HID and raw-input reports. `RawRate.cs` is also the app's accurate meter, `M933Meter.exe`. |
 | `docs/` | Screenshots for this README. |
 | `index.html` | A browser-based mouse polling-rate tester. |
 | `backup/` | Scripts that add the OM76 sensor to the Mode Select and LOD lists in Redragon's app. |
@@ -76,12 +78,12 @@ Windows may warn about an unknown publisher, because the app isn't code-signed.
 You only need the .NET Framework 4 compiler that comes with Windows:
 
 ```powershell
-cd configurator
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:winexe /win32icon:m933.ico /resource:m933.ico /out:M933.exe M933.cs
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:exe /win32icon:m933.ico /resource:m933.ico /out:M933cli.exe M933.cs
+powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Optionally, put an icon named `redragon.ico` next to the exe to use it as the window and tray icon instead of the built-in one.
+This makes `M933.exe`, `M933cli.exe` and `M933Meter.exe` in `configurator` and the installer in `build`.
+
+Optionally, put your own `redragon.ico` (icon) or `redragon.png` (mouse picture, 205x383) next to `M933.exe` to use them instead of the built-in ones.
 
 ## CLI
 
@@ -121,3 +123,16 @@ The check byte makes the 16 bytes before it sum to `0x55`.
 | `0x300–0x1AFF` | Macros, `0x180` bytes per button. |
 
 The full encodings are in comments in `M933.cs`.
+
+## Code signing policy
+
+Releases aren't code-signed yet, so Windows shows an unknown publisher and may warn before the first start. The plan is to apply to [SignPath Foundation](https://signpath.org/), which signs open-source projects for free.
+
+- **Where releases come from:** from version 1.1.0, GitHub builds every release from the source in this repo ([workflow](.github/workflows/build.yml)). You can check a download with `gh attestation verify M933-Setup-<version>.exe --repo ladishash/m933-configurator`.
+- **Committers and reviewers:** [ladishash](https://github.com/ladishash)
+- **Approvers:** [ladishash](https://github.com/ladishash)
+- **Privacy policy:** this program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. It has no network code at all; settings and logs stay on your PC.
+
+## Licence
+
+[MIT](LICENSE). Redragon and M933 are names of their owner. This project isn't affiliated with or endorsed by Redragon, and the licence covers only what is in this repo.

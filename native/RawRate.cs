@@ -1,5 +1,6 @@
 ﻿// Counts raw mouse reports per device using Windows Raw Input (WM_INPUT).
 // Build: csc /nologo /target:exe /out:RawRate.exe RawRate.cs
+// The app's accurate meter, M933Meter.exe, is this same file built as a window app by build.ps1.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;

@@ -6,8 +6,11 @@ configurator/backups/
 
 # Redragon's own files: not ours to publish
 configurator/redragon.ico
+configurator/redragon.png
 backup/driver_sensor.h.orig
 backup/unlock-result.txt
 
-# Old builds
+# Builds: GitHub makes the released ones (build.ps1)
+build/
+configurator/M933*.exe
 native/*.old.exe
