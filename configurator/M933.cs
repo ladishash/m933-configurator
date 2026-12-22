@@ -1368,7 +1368,6 @@ class MainForm : Form
         ShowPage(0);
         Load += (s, e) => FitScreen(Screen.FromControl(this).WorkingArea.Size);   // not earlier: creating the window would add the scroll bars to its size
 
-        Shown += (s, e) => { if (AutoScroll) AutoScrollPosition = Point.Empty; };   // focus may have scrolled it
         Shown += (s, e) => LoadAll();
         meterTimer = new System.Windows.Forms.Timer { Interval = 250 };
         meterTimer.Tick += (s, e) => TickMeter();
@@ -1400,6 +1399,11 @@ class MainForm : Form
         Size = new Size(Math.Min(w + frame.Width, area.Width), Math.Min(h + frame.Height, area.Height));
         CenterToScreen();
     }
+
+    // Windows scrolls to the control that has focus, which hid the left side at start. Only follow the Tab key.
+    bool tabbing;
+    protected override bool ProcessTabKey(bool forward) { tabbing = true; try { return base.ProcessTabKey(forward); } finally { tabbing = false; } }
+    protected override Point ScrollToControl(Control c) { return tabbing ? base.ScrollToControl(c) : DisplayRectangle.Location; }
 
     // ---- automatic polling rate: gaming rate while a game is in front, lower rate otherwise ----
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
