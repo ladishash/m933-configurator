@@ -4,6 +4,21 @@ An unofficial configurator for the **Redragon M933-ULT** wireless gaming mouse, 
 
 > Not affiliated with or endorsed by Redragon. The protocol was worked out by reading the mouse's settings memory while changing one setting at a time in Redragon's app. Use at your own risk: the app backs up your settings before big changes, but you are writing to your mouse's memory.
 
+## Install
+
+You need the Redragon M933-ULT and 64-bit Windows 10 or 11. Nothing else has to be installed.
+
+1. Download `M933-Configurator-<version>.zip` from the [latest release](https://github.com/ladishash/m933-configurator/releases/latest) and extract the whole zip to a folder.
+2. Close Redragon's own app if it is running, so the two don't write to the mouse at once.
+3. Double-click `Install.cmd` and approve the Windows administrator prompt.
+
+After that, M933 opens from the Desktop or the Start menu with no prompt. It runs as administrator because Windows only gives the Live test enough priority to count a full 8000 Hz that way.
+
+Windows may warn about an unknown publisher, because the app isn't code-signed.
+
+- **Update:** extract the new version and run its `Install.cmd`. Your settings are kept.
+- **Uninstall:** run `Uninstall.cmd`. Settings, the battery log and backups stay in `%APPDATA%\M933`.
+
 ## Features
 
 - **DPI and polling rate:** up to 8 DPI stages with colours, and polling rates from 125 to 8000 Hz.
@@ -35,7 +50,8 @@ An unofficial configurator for the **Redragon M933-ULT** wireless gaming mouse, 
 |---|---|
 | `configurator/M933.cs` | The whole app: the WinForms GUI and the CLI in one file. |
 | `configurator/M933.exe`, `M933cli.exe` | Built app and CLI. |
-| `configurator/install-m933.ps1` | Installs to Program Files and registers scheduled tasks so the app runs as admin without a prompt. Run it as administrator; run it with `-Remove` to uninstall. |
+| `configurator/Install.cmd`, `Uninstall.cmd` | Double-click to install, update or remove the app. |
+| `configurator/install-m933.ps1` | What those two run: it installs to Program Files and registers scheduled tasks so the app runs as admin without a prompt. |
 | `configurator/M933Meter.exe`, `setup-8k-meter.ps1` | Separate accurate 8 kHz meter. |
 | `configurator/dumps/` | Memory dumps taken while changing one setting at a time. This is how the protocol was decoded. |
 | `native/` | Small tools that count HID and raw-input reports. |
@@ -48,21 +64,11 @@ You only need the .NET Framework 4 compiler that comes with Windows:
 
 ```powershell
 cd configurator
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:winexe /out:M933.exe M933.cs
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:exe /out:M933cli.exe M933.cs
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:winexe /win32icon:m933.ico /resource:m933.ico /out:M933.exe M933.cs
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:exe /win32icon:m933.ico /resource:m933.ico /out:M933cli.exe M933.cs
 ```
 
-Optionally, put an icon named `redragon.ico` next to the exe to use it as the window and tray icon.
-
-## Install
-
-Run this from an administrator PowerShell:
-
-```powershell
-.\configurator\install-m933.ps1
-```
-
-Settings, the battery log and backups are kept in `%APPDATA%\M933`.
+Optionally, put an icon named `redragon.ico` next to the exe to use it as the window and tray icon instead of the built-in one.
 
 ## CLI
 

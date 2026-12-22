@@ -3,7 +3,7 @@
 //   report 0x08, 17 bytes: [08, cmd, 00, addrHi, addrLo, len, data x10, 0x55 - sum(bytes 0..15)]
 //   cmd 0x08 = read settings memory, cmd 0x07 = write settings memory.
 // Settings memory stores each value with a check byte so that the pair adds up to 0x55.
-// Build: csc /nologo /platform:x64 /target:winexe /out:M933.exe M933.cs
+// Build: csc /nologo /platform:x64 /target:winexe /win32icon:m933.ico /resource:m933.ico /out:M933.exe M933.cs
 // Command line: M933.exe list | probe | dump [file] [hexlen] | rate [hz] [-v]
 using System;
 using System.Collections.Generic;
@@ -19,6 +19,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32.SafeHandles;
+
+[assembly: System.Reflection.AssemblyTitle("M933 Configurator")]
+[assembly: System.Reflection.AssemblyProduct("M933 Configurator")]
+[assembly: System.Reflection.AssemblyDescription("Unofficial configurator for the Redragon M933-ULT mouse")]
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
 
 static class Hid
 {
@@ -120,6 +126,8 @@ class Mouse : IDisposable
     }
 
     public bool Wireless { get { return Path.IndexOf("pid_fb35", StringComparison.OrdinalIgnoreCase) >= 0; } }
+    // Vendor 3554 makes the wireless chip in many brands of mice. Never write M933 settings to one of those.
+    public bool IsM933 { get { return Wireless || Path.IndexOf("pid_fb36", StringComparison.OrdinalIgnoreCase) >= 0; } }
 
     // Only one conversation with the mouse at a time, across this app's threads and M933cli.
     // Every open handle receives every reply, and replies are matched only by command and
@@ -138,7 +146,7 @@ class Mouse : IDisposable
         try
         {
             // Cable first: with the cable plugged in, the receiver may still be listed.
-            var all = FindAll().OrderBy(x => x.Wireless).ToList();
+            var all = FindAll().Where(x => x.IsM933).OrderBy(x => x.Wireless).ToList();
             var m = all.FirstOrDefault(x => x.Caps.OutputLen == 17 && x.Caps.UsagePage >= 0xFF00)
                  ?? all.FirstOrDefault(x => x.Caps.OutputLen == 17);
             if (m == null) throw new Exception("Mouse not found. Plug in the cable or the receiver and move the mouse.");
@@ -273,7 +281,7 @@ class ChangeWatch
     {
         try
         {
-            foreach (var m in Mouse.FindAll().Where(x => x.Caps.InputLen >= 17 && x.Caps.OutputLen == 17 && x.Caps.UsagePage >= 0xFF00))
+            foreach (var m in Mouse.FindAll().Where(x => x.IsM933 && x.Caps.InputLen >= 17 && x.Caps.OutputLen == 17 && x.Caps.UsagePage >= 0xFF00))
             {
                 lock (open) if (!open.Add(m.Path)) continue;
                 var h = Hid.CreateFileW(m.Path, 0x80000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
@@ -1357,7 +1365,9 @@ class MainForm : Form
         Controls.Add(statusLine); Controls.Add(status); Controls.Add(tabBar); Controls.Add(head);
         var side = BuildSide(); Controls.Add(side); side.BringToFront();
         ShowPage(0);
+        Load += (s, e) => FitScreen(Screen.FromControl(this).WorkingArea.Size);   // not earlier: creating the window would add the scroll bars to its size
 
+        Shown += (s, e) => { if (AutoScroll) AutoScrollPosition = Point.Empty; };   // focus may have scrolled it
         Shown += (s, e) => LoadAll();
         meterTimer = new System.Windows.Forms.Timer { Interval = 250 };
         meterTimer.Tick += (s, e) => TickMeter();
@@ -1375,6 +1385,19 @@ class MainForm : Form
         Microsoft.Win32.SystemEvents.PowerModeChanged += OnPower;
         FormClosed += (s, e) => Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPower;
         AutoLog("app started, auto rate " + (CfgInt("autoRate", 0) == 1 ? "on" : "off") + ", connection: " + ConnectionNow());
+    }
+
+    // On a screen too small for the window (such as a laptop at 150% scaling), shrink it to fit and scroll the rest.
+    // A few pixels under the taskbar don't matter, so a 1366x768 screen still shows it whole.
+    void FitScreen(Size area)
+    {
+        if (Width <= area.Width && Height <= area.Height + 8) return;
+        var full = ClientSize; var frame = Size - ClientSize;
+        AutoScrollMinSize = full; AutoScroll = true;
+        // The scroll bar for the short side takes some room from the other side.
+        int w = full.Width + (Height > area.Height ? SystemInformation.VerticalScrollBarWidth : 0), h = full.Height + (Width > area.Width ? SystemInformation.HorizontalScrollBarHeight : 0);
+        Size = new Size(Math.Min(w + frame.Width, area.Width), Math.Min(h + frame.Height, area.Height));
+        CenterToScreen();
     }
 
     // ---- automatic polling rate: gaming rate while a game is in front, lower rate otherwise ----
@@ -3335,7 +3358,7 @@ class MainForm : Form
     void Stamp() { count++; if (nStamps < stamps.Length) stamps[nStamps++] = Stopwatch.GetTimestamp(); }
     readonly Dictionary<IntPtr, bool> isOurs = new Dictionary<IntPtr, bool>();
 
-    // Window, taskbar and tray icon: the red dragon from redragon.ico next to the exe (the installer copies it).
+    // Window, taskbar and tray icon: redragon.ico if it is next to the exe (the installer copies it), else the built-in m933.ico.
     // That file holds one 256 px PNG, which .NET 4 can't draw at small sizes itself, so it is scaled here.
     static Bitmap dragon;
     static Icon AppIcon(int size)
@@ -3371,6 +3394,11 @@ class MainForm : Form
                 return Icon.FromHandle(bmp.GetHicon());
             }
         }
+        catch { return BuiltInIcon(size); }
+    }
+    static Icon BuiltInIcon(int size)
+    {
+        try { using (var s = typeof(MainForm).Assembly.GetManifestResourceStream("m933.ico")) return s == null ? null : new Icon(s, size, size); }
         catch { return null; }
     }
     static Rectangle opaque;
@@ -3405,6 +3433,7 @@ class MainForm : Form
     {
         base.OnHandleCreated(e);
         DarkTitleBar();
+        try { SetWindowTheme(Handle, "DarkMode_Explorer", null); } catch { }   // dark scroll bars, if FitScreen needs them
         // Sharp 16 px title-bar icon (Windows would otherwise shrink the 32 px one).
         var small = AppIcon(16); if (small != null) SendMessage(Handle, 0x0080, IntPtr.Zero, small.Handle);   // WM_SETICON, ICON_SMALL
         rawOn = false;   // a new window has no raw-input registration yet
