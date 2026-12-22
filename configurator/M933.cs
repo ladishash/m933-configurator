@@ -259,6 +259,49 @@ class Mouse : IDisposable
 }
 
 // Layout of the settings memory, as decoded from this mouse.
+// Hears about changes made on the mouse itself. After a press of the DPI button the mouse sends
+// "08 0A 00 00 00 0A 01 ..." on the settings channel by itself, with the new stage already in its memory
+// (seen 2026-12-22 over the receiver). This only listens on its own handle and never sends anything,
+// so it costs the mouse nothing.
+class ChangeWatch
+{
+    readonly HashSet<string> open = new HashSet<string>();
+    public event Action Changed;   // raised on a background thread
+
+    // Starts listening on every settings channel not listened to yet: the receiver, the cable or both.
+    public void Scan()
+    {
+        try
+        {
+            foreach (var m in Mouse.FindAll().Where(x => x.Caps.InputLen >= 17 && x.Caps.OutputLen == 17 && x.Caps.UsagePage >= 0xFF00))
+            {
+                lock (open) if (!open.Add(m.Path)) continue;
+                var h = Hid.CreateFileW(m.Path, 0x80000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
+                if (h.IsInvalid) { lock (open) open.Remove(m.Path); continue; }
+                Listen(m.Path, new FileStream(h, FileAccess.Read, 1, true), m.Caps.InputLen);
+            }
+        }
+        catch { }
+    }
+
+    async void Listen(string path, FileStream fs, int len)
+    {
+        var b = new byte[len];
+        try
+        {
+            while (true)
+            {
+                int n = await fs.ReadAsync(b, 0, len).ConfigureAwait(false);
+                if (n <= 0) break;
+                if (n >= 17 && b[0] == 0x08 && b[1] == 0x0A && Changed != null) Changed();
+            }
+        }
+        catch { }   // unplugged: Scan runs again when a device comes back
+        fs.Dispose();
+        lock (open) open.Remove(path);
+    }
+}
+
 static class Map
 {
     public const int Rate = 0x00, LevelCount = 0x02, CurrentLevel = 0x04, DpiTable = 0x0C, DpiColors = 0x2C, Levels = 8, Size = 0xC1;
@@ -769,7 +812,7 @@ static class Ui
 // A card: rounded corners, 1px hairline border. Children inherit its colour as their background.
 class Card : Panel
 {
-    public int Radius = 12; public Color Border = MainForm.Line;
+    public int Radius = 12; public Color Border = MainForm.Line; public float Edge = 1f;
     public Card()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -783,7 +826,7 @@ class Card : Panel
         using (var path = Ui.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), Radius))
         {
             using (var b = new SolidBrush(BackColor)) g.FillPath(b, path);
-            if (Border != Color.Empty) using (var p = new Pen(Border)) g.DrawPath(p, path);
+            if (Border != Color.Empty) using (var p = new Pen(Border, Edge)) g.DrawPath(p, path);
         }
     }
 }
@@ -793,7 +836,21 @@ class Card : Panel
 class RButton : Button
 {
     public int Radius = 8;
+    public string Sub;          // second line under the text, left-aligned (presets)
+    public bool Chevron;        // "opens something" arrow at the right edge
+    public RButton Over;        // sits on top of this button: takes its colour until pointed at
+    public float Edge = 1f;     // border width
     bool hover;
+    // The colour it is showing right now.
+    public Color Face
+    {
+        get
+        {
+            if (Over != null && !hover) return Over.Face;
+            if (!hover || !Enabled) return BackColor;
+            return BackColor.ToArgb() == MainForm.Red.ToArgb() ? MainForm.RedHover : BackColor.ToArgb() == MainForm.High.ToArgb() ? MainForm.Highest : Ui.Mix(BackColor, Color.White, 0.06);
+        }
+    }
     public RButton()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -801,37 +858,67 @@ class RButton : Button
     }
     protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+    static readonly Font subFont = Ui.Body(9f);
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(Parent != null ? Parent.BackColor : MainForm.PageBg);
+        g.Clear(Over != null ? Over.Face : Parent != null ? Parent.BackColor : MainForm.PageBg);
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        Color fill = BackColor;
-        if (hover && Enabled) fill = fill.ToArgb() == MainForm.Red.ToArgb() ? MainForm.RedHover : fill.ToArgb() == MainForm.High.ToArgb() ? MainForm.Highest : Ui.Mix(fill, Color.White, 0.06);
+        Color fill = Face;
         using (var path = Ui.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), Radius))
         {
             using (var b = new SolidBrush(fill)) g.FillPath(b, path);
             var bc = FlatAppearance.BorderColor;
-            if (bc != Color.Empty && bc.ToArgb() != fill.ToArgb()) using (var p = new Pen(bc)) g.DrawPath(p, path);
+            if (Over == null && bc != Color.Empty && bc.ToArgb() != fill.ToArgb()) using (var p = new Pen(bc, Edge)) g.DrawPath(p, path);
         }
         if (Focused && ShowFocusCues)
             using (var path = Ui.Round(new RectangleF(2, 2, Width - 5, Height - 5), Math.Max(2, Radius - 2)))
             using (var p = new Pen(fill.ToArgb() == MainForm.Ink.ToArgb() ? MainForm.PageBg : MainForm.Ink, 1.5f)) g.DrawPath(p, path);
+        if (Sub != null)
+        {
+            const TextFormatFlags line = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+            int w = Width - Padding.Horizontal, mid = Height / 2;
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(Padding.Left, mid - 19, w, 20), ForeColor, fill, line);
+            TextRenderer.DrawText(g, Sub, subFont, new Rectangle(Padding.Left, mid + 1, w, 16), MainForm.Grey, fill, line);
+            return;
+        }
+        if (Chevron)
+        {
+            int cx = Width - 18, cy = Height / 2;
+            using (var p = new Pen(hover ? MainForm.Ink : MainForm.Grey, 1.6f)) g.DrawLines(p, new[] { new Point(cx - 2, cy - 4), new Point(cx + 2, cy), new Point(cx - 2, cy + 4) });
+        }
         bool left = TextAlign == ContentAlignment.MiddleLeft;
-        var tr = left ? new Rectangle(Padding.Left, 0, Width - Padding.Left - 8, Height) : ClientRectangle;
+        var tr = left ? new Rectangle(Padding.Left, 0, Width - Padding.Left - (Chevron ? 32 : 8), Height) : ClientRectangle;
         TextRenderer.DrawText(g, Text, Font, tr, Enabled ? ForeColor : MainForm.Outline, fill,
             (left ? TextFormatFlags.Left : TextFormatFlags.HorizontalCenter) | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
     }
 }
 
-// Underlined tab with an icon, as in the design's tab bar.
-class TabBtn : Control
+// Keyboard use for the controls that are drawn from scratch: Enter or Space presses them, and a ring shows where the focus is.
+abstract class KeyControl : Control
 {
-    public string Glyph = ""; bool sel, hover;
-    public bool Selected { get { return sel; } set { sel = value; Invalidate(); } }
-    public TabBtn() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true); Cursor = Cursors.Hand; }
+    protected bool hover;
+    protected KeyControl() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true); Cursor = Cursors.Hand; }
     protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) { e.Handled = true; OnClick(EventArgs.Empty); }
+    }
+    protected void Ring(Graphics g, RectangleF r, float rad)
+    {
+        if (Focused && ShowFocusCues) using (var path = Ui.Round(r, rad)) using (var p = new Pen(MainForm.Ink, 1.5f)) g.DrawPath(p, path);
+    }
+}
+
+// Underlined tab with an icon, as in the design's tab bar.
+class TabBtn : KeyControl
+{
+    public string Glyph = ""; bool sel;
+    public bool Selected { get { return sel; } set { sel = value; Invalidate(); } }
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics; g.Clear(BackColor);
@@ -839,6 +926,8 @@ class TabBtn : Control
         using (var f = Ui.Icon(11f)) TextRenderer.DrawText(g, Glyph, f, new Rectangle(10, 0, 22, Height - 2), ink, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding);
         TextRenderer.DrawText(g, Text, Font, new Rectangle(36, 0, Width - 36, Height - 2), ink, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
         if (sel) using (var b = new SolidBrush(MainForm.Ink)) g.FillRectangle(b, 0, Height - 2, Width, 2);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        Ring(g, new RectangleF(1, 3, Width - 3, Height - 9), 6);
     }
 }
 
@@ -847,7 +936,7 @@ class DarkCombo : ComboBox
 {
     public DarkCombo()
     {
-        DropDownStyle = ComboBoxStyle.DropDownList; FlatStyle = FlatStyle.Flat; DrawMode = DrawMode.OwnerDrawFixed; ItemHeight = 26;   // 32 px tall, like the buttons
+        DropDownStyle = ComboBoxStyle.DropDownList; FlatStyle = FlatStyle.Flat; DrawMode = DrawMode.OwnerDrawFixed; MaxDropDownItems = 14; ItemHeight = 26;   // 32 px tall, like the buttons
         BackColor = MainForm.High; ForeColor = MainForm.Ink; Cursor = Cursors.Hand;
     }
     protected override void OnDrawItem(DrawItemEventArgs e)
@@ -890,7 +979,7 @@ class DarkCombo : ComboBox
 class Dot : Control
 {
     public Color Fill = MainForm.Outline;
-    public Dot() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true); Size = new Size(10, 10); }
+    public Dot() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true); Size = new Size(10, 10); TabStop = false; }
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics; g.Clear(BackColor); g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
@@ -901,7 +990,7 @@ class Dot : Control
 // Mouse glyph on a raised square (header mark).
 class LogoMark : Control
 {
-    public LogoMark() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true); Size = new Size(40, 40); }
+    public LogoMark() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true); Size = new Size(40, 40); TabStop = false; }
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics; g.Clear(BackColor); g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
@@ -910,34 +999,69 @@ class LogoMark : Control
     }
 }
 
-class Slider : Control
+// DPI slider. The scale is logarithmic, so each doubling (400, 800, 1600...) takes the same distance and
+// the low values people use most aren't squeezed into one end. The other stages show as dots in their light colour.
+class Slider : KeyControl
 {
     public int Min = 100, Max = 10000, Step = 50;
+    static readonly int[] Ticks = { 100, 200, 400, 800, 1600, 3200, 6400, 10000 };
+    static readonly Font tickFont = Ui.Body(8.25f);
+    readonly List<KeyValuePair<int, Color>> marks = new List<KeyValuePair<int, Color>>();
     int v = 400;
     public event EventHandler ValueChanged;
     public int Value { get { return v; } set { int n = Math.Max(Min, Math.Min(Max, value / Step * Step)); if (n != v) { v = n; Invalidate(); if (ValueChanged != null) ValueChanged(this, EventArgs.Empty); } } }
-    public Slider() { DoubleBuffered = true; Height = 24; Cursor = Cursors.Hand; }
+    public Slider() { Height = 48; }
+    public void SetMarks(IEnumerable<KeyValuePair<int, Color>> m) { marks.Clear(); marks.AddRange(m); Invalidate(); }
+    float X(int dpi) { return 8 + (float)((Width - 16) * Math.Log(Math.Max(Min, Math.Min(Max, dpi)) / (double)Min) / Math.Log(Max / (double)Min)); }
     protected override void OnPaint(PaintEventArgs e)
     {
-        var g = e.Graphics; g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        int y = Height / 2, x = 8 + (int)((Width - 16) * (v - Min) / (double)(Max - Min));
+        var g = e.Graphics; g.Clear(BackColor);
+        const int y = 14; float x = X(v);
+        foreach (int t in Ticks)
+        {
+            int tx = (int)Math.Round(X(t));
+            using (var p = new Pen(MainForm.Outline)) g.DrawLine(p, tx, y + 11, tx, y + 14);
+            string s = t.ToString(); int w = TextRenderer.MeasureText(g, s, tickFont, Size.Empty, TextFormatFlags.NoPadding).Width;
+            TextRenderer.DrawText(g, s, tickFont, new Point(Math.Max(0, Math.Min(Width - w, tx - w / 2)), y + 17), t == v ? MainForm.Ink : MainForm.Grey, TextFormatFlags.NoPadding);
+        }
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         using (var track = Ui.Round(new RectangleF(8, y - 2, Width - 16, 4), 2)) using (var b = new SolidBrush(MainForm.Highest)) g.FillPath(b, track);
         if (x > 10) using (var fill = Ui.Round(new RectangleF(8, y - 2, x - 8, 4), 2)) using (var b = new SolidBrush(MainForm.Grey)) g.FillPath(b, fill);
-        using (var b = new SolidBrush(MainForm.Ink)) g.FillEllipse(b, x - 8, y - 8, 16, 16);
+        foreach (var m in marks)
+        {
+            float mx = X(m.Key);
+            using (var b = new SolidBrush(MainForm.CardBg)) g.FillEllipse(b, mx - 6, y - 6, 12, 12);
+            using (var b = new SolidBrush(m.Value)) g.FillEllipse(b, mx - 4, y - 4, 8, 8);
+        }
+        using (var b = new SolidBrush(hover ? Color.White : MainForm.Ink)) g.FillEllipse(b, x - 8, y - 8, 16, 16);
+        Ring(g, new RectangleF(x - 11, y - 11, 22, 22), 11);
     }
-    void Set(int mx) { Value = Min + (int)((mx - 8) / (double)(Width - 16) * (Max - Min)); }
-    protected override void OnMouseDown(MouseEventArgs e) { Set(e.X); }
+    void Set(int mx)
+    {
+        double t = Math.Max(0, Math.Min(1, (mx - 8) / (double)(Width - 16)));
+        Value = (int)Math.Round(Min * Math.Pow(Max / (double)Min, t) / Step) * Step;
+    }
+    protected override bool IsInputKey(Keys k) { return k == Keys.Left || k == Keys.Right || k == Keys.Up || k == Keys.Down || base.IsInputKey(k); }
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Right || e.KeyCode == Keys.Up) { Value += Step; e.Handled = true; }
+        else if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Down) { Value -= Step; e.Handled = true; }
+        else base.OnKeyDown(e);
+    }
+    protected override void OnMouseDown(MouseEventArgs e) { Focus(); if (e.Button == MouseButtons.Left) Set(e.X); }
     protected override void OnMouseMove(MouseEventArgs e) { if (e.Button == MouseButtons.Left) Set(e.X); }
 }
 
 // On/off switch: red pill with a white knob on the right when on, dark pill with a grey knob when off.
 class Switch : CheckBox
 {
+    public string Note;   // grey line under the text
+    static readonly Font noteFont = Ui.Body(9f);
     public Switch() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true); Cursor = Cursors.Hand; }
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics; g.Clear(BackColor); g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        int h = 22, w = 40, y = (Height - h) / 2;
+        int h = 22, w = 40, y = Note != null ? 0 : (Height - h) / 2;
         using (var path = Ui.Round(new RectangleF(0.5f, y + 0.5f, w - 1, h - 1), h / 2f))
         {
             using (var b = new SolidBrush(Checked ? MainForm.Red : MainForm.Highest)) g.FillPath(b, path);
@@ -945,29 +1069,132 @@ class Switch : CheckBox
         }
         int k = h - 8, kx = Checked ? w - k - 4 : 4;
         using (var b = new SolidBrush(Checked ? Color.White : MainForm.Grey)) g.FillEllipse(b, kx, y + 4, k, k);
-        if (Focused && ShowFocusCues) using (var f = new Pen(MainForm.Outline)) g.DrawRectangle(f, 0, 0, Width - 1, Height - 1);
-        TextRenderer.DrawText(g, Text, Font, new Point(w + 10, (Height - Font.Height) / 2), Enabled ? ForeColor : MainForm.Outline);
+        if (Focused && ShowFocusCues) using (var path = Ui.Round(new RectangleF(0.5f, y + 0.5f, w - 1, h - 1), h / 2f)) using (var p = new Pen(MainForm.Ink, 1.5f)) g.DrawPath(p, path);
+        TextRenderer.DrawText(g, Text, Font, new Point(w + 12, y + (h - Font.Height) / 2), Enabled ? ForeColor : MainForm.Outline, TextFormatFlags.NoPadding);
+        if (Note != null) TextRenderer.DrawText(g, Note, noteFont, new Point(w + 12, y + h), MainForm.Grey, TextFormatFlags.NoPadding);
     }
 }
 
 // A DPI stage card: "Stage n", DPI value and a dot in its light colour; red border on the one in use.
-class StageCard : Control
+class StageCard : KeyControl
 {
     public int Dpi, Num; public Color Bar; public bool Selected;
-    public StageCard() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true); Size = new Size(108, 66); Cursor = Cursors.Hand; }
-    static readonly Font tag = Ui.Body(9f), val = Ui.Mono(12f);
+    static readonly Font tag = Ui.Body(9f), val = Ui.Mono(13.5f), unit = Ui.Body(9f);
+    // Clicking the dot changes the light colour.
+    public bool OnDot(Point p) { return p.X >= Width - 36 && p.Y <= 32; }
+    bool dotHot;
+    protected override void OnMouseMove(MouseEventArgs e) { bool d = OnDot(e.Location); if (d != dotHot) { dotHot = d; Invalidate(); } base.OnMouseMove(e); }
+    protected override void OnMouseLeave(EventArgs e) { dotHot = false; base.OnMouseLeave(e); }
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics; g.Clear(BackColor); g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        var box = new RectangleF(1, 1, Width - 2.5f, Height - 2.5f);
-        using (var path = Ui.Round(box, 8))
+        using (var path = Ui.Round(new RectangleF(1, 1, Width - 2.5f, Height - 2.5f), 8))
         {
-            using (var b = new SolidBrush(MainForm.SurfLow)) g.FillPath(b, path);
-            using (var dot = new SolidBrush(Bar)) g.FillEllipse(dot, Width - 22, 13, 10, 10);
+            using (var b = new SolidBrush(hover ? MainForm.High : MainForm.SurfLow)) g.FillPath(b, path);
             using (var p = new Pen(Selected ? MainForm.Red : MainForm.Line, Selected ? 2 : 1)) g.DrawPath(p, path);
         }
-        TextRenderer.DrawText(g, "Stage " + Num, tag, new Point(10, 9), Selected ? MainForm.Ink : MainForm.Grey);
-        TextRenderer.DrawText(g, Dpi.ToString("N0"), val, new Point(9, 32), MainForm.Ink);
+        using (var dot = new SolidBrush(Bar)) g.FillEllipse(dot, Width - 22, 12, 10, 10);
+        if (dotHot) using (var p = new Pen(MainForm.Ink, 1.5f)) g.DrawEllipse(p, Width - 25.5f, 8.5f, 17, 17);
+        TextRenderer.DrawText(g, "Stage " + Num, tag, new Point(12, 9), Selected ? MainForm.Ink : MainForm.Grey, TextFormatFlags.NoPadding);
+        string s = Dpi.ToString();
+        TextRenderer.DrawText(g, s, val, new Point(12, 31), MainForm.Ink, TextFormatFlags.NoPadding);
+        TextRenderer.DrawText(g, "DPI", unit, new Point(18 + TextRenderer.MeasureText(g, s, val, Size.Empty, TextFormatFlags.NoPadding).Width, 37), MainForm.Grey, TextFormatFlags.NoPadding);
+        Ring(g, new RectangleF(4.5f, 4.5f, Width - 10, Height - 10), 5);
+    }
+}
+
+// Battery glyph in the header, filled to the level.
+class BatteryIcon : Control
+{
+    int level = -1; Color fill = MainForm.Grey;
+    public BatteryIcon() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true); Size = new Size(24, 12); TabStop = false; }
+    public void Set(int l, Color c) { level = l; fill = c; Invalidate(); }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; g.Clear(BackColor); g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using (var path = Ui.Round(new RectangleF(0.5f, 0.5f, 20, 11), 3)) using (var p = new Pen(MainForm.Outline)) g.DrawPath(p, path);
+        using (var b = new SolidBrush(MainForm.Outline)) g.FillRectangle(b, 21.5f, 4, 2, 4);
+        if (level > 0) using (var path = Ui.Round(new RectangleF(2.5f, 2.5f, Math.Max(2f, 16f * level / 100), 7), 1.5f)) using (var b = new SolidBrush(fill)) g.FillPath(b, path);
+    }
+}
+
+// Battery level as a bar, with a tick at the level the low-battery warning comes at.
+class LevelBar : Control
+{
+    int level = -1, mark; Color fill = MainForm.Grey;
+    public LevelBar() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true); Height = 16; TabStop = false; }
+    public void Set(int l, Color c) { level = l; fill = c; Invalidate(); }
+    public int Mark { set { mark = value; Invalidate(); } }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; g.Clear(BackColor); g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using (var path = Ui.Round(new RectangleF(0, 4, Width - 1, 8), 4)) using (var b = new SolidBrush(MainForm.Highest)) g.FillPath(b, path);
+        if (level > 0) using (var path = Ui.Round(new RectangleF(0, 4, Math.Max(8, (Width - 1) * level / 100f), 8), 4)) using (var b = new SolidBrush(fill)) g.FillPath(b, path);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+        int x = (Width - 1) * mark / 100;
+        using (var b = new SolidBrush(BackColor)) g.FillRectangle(b, x - 2, 0, 5, 16);
+        using (var b = new SolidBrush(MainForm.Grey)) g.FillRectangle(b, x, 0, 1, 16);
+    }
+}
+
+// The Live test's big number, with its unit right behind it.
+class HzLabel : Label
+{
+    static readonly Font unit = Ui.Head(18f);
+    public HzLabel() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true); }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; g.Clear(BackColor);
+        TextRenderer.DrawText(g, Text, Font, new Point(0, 0), ForeColor, TextFormatFlags.NoPadding);
+        int w = TextRenderer.MeasureText(g, Text, Font, Size.Empty, TextFormatFlags.NoPadding).Width;
+        TextRenderer.DrawText(g, "Hz", unit, new Point(w + 12, (int)Math.Round(Ascent(g, Font) - Ascent(g, unit))), MainForm.Grey, TextFormatFlags.NoPadding);
+    }
+    static float Ascent(Graphics g, Font f) { return f.SizeInPoints * g.DpiY / 72f * f.FontFamily.GetCellAscent(f.Style) / f.FontFamily.GetEmHeight(f.Style); }
+}
+
+// The last 20 seconds of the Live test, one bar per quarter second: the newest is red, the dashed line is the rate
+// set on the mouse. It repaints at most 4 times a second and stops while the mouse is still.
+class RateChart : Control
+{
+    const int N = 80, Gutter = 48;
+    static readonly Font axis = Ui.Mono(8.25f), hint = Ui.Body(9.75f);
+    readonly double[] v = new double[N]; int filled, still, target;
+    public RateChart() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true); TabStop = false; }
+    public int Target { set { if (target != value) { target = value; Invalidate(); } } }
+    public void Clear() { filled = still = 0; Invalidate(); }
+    // Returns whether there is something new to draw.
+    public bool Push(double hz)
+    {
+        still = hz > 0 ? 0 : still + 1;
+        if (still > 4 || (filled == 0 && hz <= 0)) return false;
+        Array.Copy(v, 1, v, 0, N - 1); v[N - 1] = hz; filled = Math.Min(N, filled + 1);
+        return true;
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; g.Clear(BackColor);
+        double max = target; for (int i = N - filled; i < N; i++) max = Math.Max(max, v[i]);
+        int top = Map.Rates.FirstOrDefault(r => r * 1.08 >= max); if (top == 0) top = Map.Rates[Map.Rates.Length - 1];
+        int bottom = Height - 9, plot = bottom - 8;
+        Func<double, int> Y = hz => bottom - (int)Math.Round(Math.Min(1, hz / (top * 1.08)) * plot);
+        int parts = top >= 500 ? 4 : top / 125;
+        using (var p = new Pen(MainForm.Line))
+            for (int i = 0; i <= parts; i++)
+            {
+                int hz = top / parts * i, y = Y(hz);
+                g.DrawLine(p, Gutter, y, Width, y);
+                TextRenderer.DrawText(g, hz.ToString(), axis, new Rectangle(0, y - 8, Gutter - 12, 16), hz == target ? MainForm.Ink : MainForm.Grey,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
+        float step = (Width - Gutter) / (float)N;
+        using (var old = new SolidBrush(Ui.Mix(MainForm.Highest, MainForm.Outline, 0.5))) using (var now = new SolidBrush(MainForm.Red))
+            for (int i = N - filled; i < N; i++)
+            {
+                int x = Gutter + (int)Math.Round(i * step), x2 = Gutter + (int)Math.Round((i + 1) * step) - 3, y = Y(v[i]);
+                if (bottom > y) g.FillRectangle(i == N - 1 ? now : old, x, y, x2 - x, bottom - y);
+            }
+        if (target > 0) using (var p = new Pen(MainForm.Ink) { DashPattern = new[] { 4f, 4f } }) g.DrawLine(p, Gutter, Y(target), Width, Y(target));
+        if (filled == 0) TextRenderer.DrawText(g, "Move the mouse to start", hint, new Rectangle(Gutter, 0, Width - Gutter, Height), MainForm.Grey, BackColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
     }
 }
 
@@ -990,7 +1217,7 @@ class MouseView : Control
     bool markers; int hot = -1;
     public bool Markers { get { return markers; } set { markers = value; Invalidate(); } }
     public int Hot { get { return hot; } set { if (hot != value) { hot = value; Invalidate(); } } }
-    public MouseView() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true); }
+    public MouseView() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true); TabStop = false; }
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics; g.Clear(BackColor);
@@ -1021,7 +1248,7 @@ class RowMarker : Control
     public int Num; bool hot;
     static readonly Font f = Ui.Label(8.25f);
     public bool Hot { get { return hot; } set { hot = value; Invalidate(); } }
-    public RowMarker() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true); Size = new Size(24, 24); }
+    public RowMarker() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true); Size = new Size(24, 24); TabStop = false; }
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics; g.Clear(BackColor); g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
@@ -1052,7 +1279,8 @@ class MainForm : Form
     readonly string backupDir = System.IO.Path.Combine(DataDir, "backups");
 
     byte[] mem;
-    Label status, conn, liveHz, livePeak, liveGap, rateTile;
+    Label status, conn, liveHz, livePeak, liveGap, rateTile, testRate, battBig, lastBackup;
+    RateChart chart; BatteryIcon battIcon; LevelBar battBar;
     Dot connDot;
     MouseView mouseView;
     readonly List<Button> rateButtons = new List<Button>();
@@ -1079,7 +1307,7 @@ class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         DoubleBuffered = true;
 
-        // Header: logo, name, connection / battery / polling rate, and the global Reload / Apply to Mouse actions.
+        // Header: logo, name, connection / battery / polling rate, and the global Reload / Apply to mouse actions.
         var head = new Panel { Dock = DockStyle.Top, Height = HeadH, BackColor = SurfLow };
         head.Paint += (s, e) => { using (var p = new Pen(Line)) e.Graphics.DrawLine(p, 0, head.Height - 1, head.Width, head.Height - 1); };
         head.Controls.Add(new LogoMark { Location = new Point(24, 14) });
@@ -1088,14 +1316,19 @@ class MainForm : Form
         connDot = new Dot { Location = new Point(77, 45) };
         conn = new Label { AutoSize = true, Location = new Point(90, 40), Font = Ui.Body(9f), ForeColor = Ink, Text = "Not connected" };
         conn.TextChanged += (s, e) => { connDot.Fill = conn.Text == "" || conn.Text == "Not connected" ? Outline : Success; connDot.Invalidate(); };
-        head.Controls.Add(new Label { Text = "\uE83F", Font = Ui.Icon(10f), ForeColor = Grey, AutoSize = true, Location = new Point(212, 41) });
-        battLabel = new Label { AutoSize = true, Location = new Point(236, 40), Font = Ui.Body(9f), ForeColor = Grey, Text = "Battery -" };
-        head.Controls.AddRange(new Control[] { connDot, conn, battLabel });
+        battIcon = new BatteryIcon { Location = new Point(212, 43) };
+        battLabel = new Label { AutoSize = true, Location = new Point(240, 40), Font = Ui.Body(9f), ForeColor = Grey, Text = "Battery -" };
+        // The battery follows the connection text, which changes length.
+        conn.SizeChanged += (s, e) => { battIcon.Left = conn.Right + 16; battLabel.Left = battIcon.Right + 4; };
+        head.Controls.AddRange(new Control[] { connDot, conn, battIcon, battLabel });
+        battIcon.Left = conn.Right + 16; battLabel.Left = battIcon.Right + 4;
         var reloadTop = Pill("Reload", new Point(ClientSize.Width - 24 - 150 - 8 - 96, 18), 96);
         reloadTop.Click += (s, e) => { if (ConfirmDiscard("reloading")) LoadAll(); };
-        var applyTop = Pill("Apply to Mouse", new Point(ClientSize.Width - 24 - 150, 18), 150);
+        presetTips.SetToolTip(reloadTop, "Read the settings from the mouse again (F5)");
+        var applyTop = Pill("Apply to mouse", new Point(ClientSize.Width - 24 - 150, 18), 150);
         applyTop.Click += (s, e) => ApplyDpi();
         applyButtons.Add(applyTop);
+        presetTips.SetToolTip(applyTop, "Save your changes to the mouse (Ctrl+S)");
         head.Controls.AddRange(new Control[] { reloadTop, applyTop });
 
         // Tab bar with underlined, icon tabs.
@@ -1135,8 +1368,9 @@ class MainForm : Form
         SetupTray();
         FixStartupPath();
         HookDirty();
+        SetupChanges();
         autoTimer = new System.Windows.Forms.Timer { Interval = 2000 };
-        autoTimer.Tick += (s, e) => AutoTick();
+        autoTimer.Tick += (s, e) => { AutoTick(); ShowAutoMode(); };
         autoTimer.Start();
         Microsoft.Win32.SystemEvents.PowerModeChanged += OnPower;
         FormClosed += (s, e) => Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPower;
@@ -1382,7 +1616,7 @@ class MainForm : Form
             // the next check then switches it back if needed.
             ClearPending();
             watch.Stable = mode;
-            RateKnown(code);
+            RateKnown(code); ShowAutoMode();
             if (mem != null) { mem[Map.Rate] = code; mem[Map.Rate + 1] = (byte)(0x55 - code); if (Visible && !dirty) ShowMem(); }
             trayAuto.Text = "Auto rate: " + ModeNames[mode] + ": " + Map.RateName(code);
             if (autoNow != null) autoNow.Text = "Switched to " + Map.RateName(code) + " for "
@@ -1393,39 +1627,50 @@ class MainForm : Form
     Panel BuildAutoPage()
     {
         var p = Page();
-        var c = Box(p, 0, 0, p.Width, p.Height, "Automatic polling rate", "One rate for games, a lower one for everything else, one for the cable. The low battery saver holds 1000 Hz or less until you charge");
+        var c = Box(p, 0, 0, p.Width, 232, "Automatic polling rate", "One rate for games, a lower one for everything else, one for the cable. The low battery saver holds 1000 Hz or less until you charge");
         autoSwitch = Toggle("Switch polling rate automatically", new Point(20, 68));
         autoSwitch.Width = 400;
         autoSwitch.Checked = CfgInt("autoRate", 0) == 1;
-        autoSwitch.CheckedChanged += (s, e) => { cfg["autoRate"] = autoSwitch.Checked ? "1" : "0"; SaveCfg(); watch.Reset(); ClearPending(); UpdateAutoWarn(); };
+        autoSwitch.CheckedChanged += (s, e) => { cfg["autoRate"] = autoSwitch.Checked ? "1" : "0"; SaveCfg(); watch.Reset(); ClearPending(); UpdateAutoWarn(); ShowAutoMode(); };
         c.Controls.Add(autoSwitch);
 
-        c.Controls.Add(SmallLabel("In games", 20, 108));
-        autoGameRate = Combo(new Point(20, 132), 150, Map.Rates.Select(r => r + " Hz").ToArray(), Map.Rates);
+        // One tile per situation; the one the mouse is set for now gets the red border (ShowAutoMode).
+        Action<int, int, string, ComboBox> tile = (i, mode, name, box) =>
+        {
+            var t = new Card { Location = new Point(20 + i * 241, 108), Size = new Size(229, 80), BackColor = SurfLow, Radius = 8 };
+            t.Controls.Add(SmallLabel(name, 12, 11));
+            autoNowTag[mode] = new Label { Text = "Now", AutoSize = false, Size = new Size(48, 16), TextAlign = ContentAlignment.MiddleRight, Location = new Point(171, 11), Font = Ui.Body(9f), ForeColor = Grey, Visible = false };
+            t.Controls.Add(autoNowTag[mode]); t.Controls.Add(box);
+            autoTiles[mode] = t; c.Controls.Add(t);
+        };
+        var hz = Map.Rates.Select(r => r + " Hz").ToArray();
+        autoGameRate = Combo(new Point(12, 36), 205, hz, Map.Rates);
         SetCombo(autoGameRate, CfgInt("gameRate", 2000));
         autoGameRate.SelectedIndexChanged += (s, e) => { cfg["gameRate"] = GetCombo(autoGameRate).ToString(); SaveCfg(); watch.Stable = null; };
-        c.Controls.Add(SmallLabel("Everything else", 190, 108));
-        autoIdleRate = Combo(new Point(190, 132), 150, Map.Rates.Select(r => r + " Hz").ToArray(), Map.Rates);
+        tile(0, ModeGame, "In games", autoGameRate);
+        autoIdleRate = Combo(new Point(12, 36), 205, hz, Map.Rates);
         SetCombo(autoIdleRate, CfgInt("idleRate", 1000));
         autoIdleRate.SelectedIndexChanged += (s, e) => { cfg["idleRate"] = GetCombo(autoIdleRate).ToString(); SaveCfg(); watch.Stable = null; };
-        c.Controls.Add(SmallLabel("On USB cable", 360, 108));
-        autoCableRate = Combo(new Point(360, 132), 150, Map.Rates.Select(r => r + " Hz").ToArray(), Map.Rates);
+        tile(1, ModeDesktop, "Everything else", autoIdleRate);
+        autoCableRate = Combo(new Point(12, 36), 205, hz, Map.Rates);
         SetCombo(autoCableRate, CfgInt("cableRate", 4000));
         autoCableRate.SelectedIndexChanged += (s, e) => { cfg["cableRate"] = GetCombo(autoCableRate).ToString(); SaveCfg(); watch.Stable = null; };
-        c.Controls.Add(SmallLabel("Low battery saver", 530, 108));
-        var saver = Combo(new Point(530, 132), 150, new[] { "Off", "Below 10%", "Below 20%", "Below 30%", "Below 50%" }, new[] { 0, 10, 20, 30, 50 });
+        tile(2, ModeCable, "On USB cable", autoCableRate);
+        var saver = Combo(new Point(12, 36), 205, new[] { "Off", "Below 10%", "Below 20%", "Below 30%", "Below 50%" }, new[] { 0, 10, 20, 30, 50 });
         SetCombo(saver, CfgInt("saverAt", 20));
         saver.SelectedIndexChanged += (s, e) => { cfg["saverAt"] = GetCombo(saver).ToString(); SaveCfg(); if (trayLevel >= 0) UpdateSaver(trayLevel, trayCable); };
-        c.Controls.AddRange(new Control[] { autoGameRate, autoIdleRate, autoCableRate, saver });
+        tile(3, ModeSaver, "Low battery saver", saver);
+        autoNow = new Label { AutoSize = false, Size = new Size(c.Width - 36, 20), Location = new Point(18, 200), Font = Ui.Body(9f), ForeColor = Grey, AutoEllipsis = true };
+        c.Controls.Add(autoNow);
 
-        int fw = c.Width - 40;
-        c.Controls.Add(SmallLabel("Always a game, for example cs2, VALORANT-Win64-Shipping", 20, 280));
-        autoGames = new TextBox { Text = cfg.ContainsKey("games") ? cfg["games"] : "" };
-        Field(c, autoGames, 20, 304, fw, 32);
-        c.Controls.Add(SmallLabel("Never a game, for example browsers and video players", 20, 348));
+        var gc = Box(p, 0, 244, p.Width, p.Height - 244, "What counts as a game", "Any app that fills the whole screen. List exceptions here as program names separated by commas");
+        gc.Controls.Add(SmallLabel("Always a game, for example cs2, VALORANT-Win64-Shipping", 20, 72));
+        autoGames = new TextBox { Multiline = true, Text = cfg.ContainsKey("games") ? cfg["games"] : "" };
+        Field(gc, autoGames, 20, 96, 470, 120);
+        gc.Controls.Add(SmallLabel("Never a game, for example browsers and video players", 502, 72));
         autoNotGames = new TextBox { Multiline = true, Text = cfg.ContainsKey("notGames") ? cfg["notGames"] : DefaultNotGames };
-        Field(c, autoNotGames, 20, 372, fw, 68);
-        var save = Pill("Save lists", new Point(20, 452), 120, true);
+        Field(gc, autoNotGames, 502, 96, 470, 120);
+        var save = Pill("Save lists", new Point(20, 232), 120, true);
         save.Click += (s, e) =>
         {
             cfg["games"] = string.Join(", ", Names(autoGames.Text));
@@ -1433,7 +1678,7 @@ class MainForm : Form
             SaveCfg(); watch.Stable = null;
             Status("Saved the game lists.");
         };
-        var addLast = Pill("Add last app as a game", new Point(152, 452), 200);
+        var addLast = Pill("Add last app as a game", new Point(152, 232), 200);
         addLast.Click += (s, e) =>
         {
             // The app that was in front before this window (M933 itself is skipped).
@@ -1442,13 +1687,22 @@ class MainForm : Form
             autoGames.Text = string.Join(", ", set);
             Status("Added " + prevApp + ". Press Save lists to keep it.");
         };
-        autoNow = new Label { AutoSize = false, Size = new Size(fw, 22), Location = new Point(20, 176), Font = Ui.Body(9.75f), ForeColor = Ink };
-        c.Controls.AddRange(new Control[] { save, addLast, autoNow });
-        c.Controls.Add(new Panel { Location = new Point(20, 212), Size = new Size(fw, 1), BackColor = Line });
-        c.Controls.Add(Heading("What counts as a game", 20, 228));
-        c.Controls.Add(Desc("Any app that fills the whole screen. List exceptions here as program names separated by commas", 20, 252, fw));
-        c.Controls.Add(Desc("The game rate stays while you reply in a chat app such as Discord or WhatsApp. It drops soon after you use the mouse in another app, or close the game.", 20, 496, fw));
+        gc.Controls.AddRange(new Control[] { save, addLast });
+        gc.Controls.Add(Desc("The game rate stays while you reply in a chat app such as Discord or WhatsApp. It drops soon after you use the mouse in another app, or close the game.", 502, 232, 470));
         return p;
+    }
+
+    readonly Card[] autoTiles = new Card[4]; readonly Label[] autoNowTag = new Label[4];
+    // Marks the situation the mouse was last set for. Nothing is marked while auto rate is off or hasn't set a rate yet.
+    void ShowAutoMode()
+    {
+        int now = CfgInt("autoRate", 0) == 1 && watch.Stable.HasValue ? watch.Stable.Value : -1;
+        for (int i = 0; i < autoTiles.Length; i++)
+        {
+            Color want = i == now ? Red : Line;
+            if (autoTiles[i] == null || autoTiles[i].Border == want) continue;
+            autoNowTag[i].Visible = i == now; autoTiles[i].Border = want; autoTiles[i].Edge = i == now ? 2f : 1f; autoTiles[i].Invalidate();
+        }
     }
 
     // Remember the last app in front other than M933, for "Add last app as a game".
@@ -1714,10 +1968,12 @@ class MainForm : Form
         SetTrayNumber(level, level <= thr && !cable, cable);
         LogBattery(level, fw, mv, cable);
         battLabel.ForeColor = level <= thr && !cable ? Red : Grey;
+        Color bc = cable ? Success : level <= thr ? Red : Grey;
+        battIcon.Set(level, bc); battBar.Set(level, bc); battBig.Text = level + "%";
         if (battEst.Settled || cable) UpdateSaver(level, cable);
         double left = cable ? -1 : HoursLeft(level);
-        battDetail.Text = string.Format("{0}%  ({1:0.00} V, mouse {2}%){3}. Checked {4:HH:mm}.", level, mv / 1000.0, fw, cable ? " on cable" : "", DateTime.Now)
-            + (left >= 0 ? "\nAbout " + (left < 1.5 ? "1 hour" : Math.Round(left) + " hours") + " of use left, going by the last 7 days" : cable ? "" : "\nTime left appears after a few hours of use");
+        battDetail.Text = (left >= 0 ? "About " + (left < 1.5 ? "1 hour" : Math.Round(left) + " hours") + " of use left, going by the last 7 days" : cable ? "On the USB cable" : "Time left appears after a few hours of use")
+            + string.Format("\n{0:0.00} V, mouse says {1}%. Checked {2:HH:mm}", mv / 1000.0, fw, DateTime.Now);
         // Warn once at the chosen level, again at 10% and 5%. Reset after charging.
         if (cable || level > thr + 5) { warned.Clear(); return; }
         var due = new[] { thr, 10, 5 }.Where(x => x <= thr && level <= x && !warned.Contains(x)).ToList();
@@ -1821,6 +2077,7 @@ class MainForm : Form
         if (Array.IndexOf(Map.RateCodes, code) < 0) return;
         lastRate = code;
         if (rateTile != null) rateTile.Text = Map.RateName(code);
+        if (testRate != null) { testRate.Text = Map.RateName(code); chart.Target = Map.Rates[Array.IndexOf(Map.RateCodes, code)]; }
         RefreshTrayIcon();
     }
 
@@ -1880,7 +2137,7 @@ class MainForm : Form
         p.Controls.Add(stage);
         var specs = new[] {
             new[] { "Polling now", lastRate != 0 ? Map.RateName(lastRate) : "-" }, new[] { "Sensor", "3953 optical" },
-            new[] { "Sensor limit", 45000.ToString("N0") + " DPI" }, new[] { "Battery size", "400 mAh Li-ion" } };
+            new[] { "Sensor limit", "45000 DPI" }, new[] { "Battery size", "400 mAh Li-ion" } };
         var list = new Card { Location = new Point(0, stage.Bottom + 12), Size = new Size(SideW, specsH) };
         for (int i = 0; i < specs.Length; i++)
         {
@@ -1912,12 +2169,12 @@ class MainForm : Form
 
     Label Heading(string text, int x, int y)
     {
-        return new Label { Text = text, Font = Ui.Head(11.5f), ForeColor = Ink, AutoSize = true, Location = new Point(x, y) };
+        return new Label { Text = text, Font = Ui.Head(11.5f), ForeColor = Ink, AutoSize = true, Location = new Point(x - 3, y) };
     }
 
     Label Desc(string text, int x, int y, int maxWidth)
     {
-        return new Label { Text = text, Font = Ui.Body(9f), ForeColor = Grey, AutoSize = true, MaximumSize = new Size(maxWidth, 0), Location = new Point(x, y) };
+        return new Label { Text = text, Font = Ui.Body(9f), ForeColor = Grey, AutoSize = true, MaximumSize = new Size(maxWidth, 0), Location = new Point(x - 2, y) };
     }
 
     Button Pill(string text, Point p, int w, bool primary = false)
@@ -1949,50 +2206,49 @@ class MainForm : Form
     Panel BuildDpiPage()
     {
         var p = Page();
-        var dc = Box(p, 0, 0, 992, 196, "DPI stages", "Click a stage to use and edit it, double-click to change its colour. This app sets " + 100.ToString("N0") + " to " + 10000.ToString("N0") + " DPI");
-        dc.Controls.Add(SmallLabel("Stages", 852, 24));
+        var dc = Box(p, 0, 0, 992, 208, "DPI stages", "Click a stage to use and edit it. Click its dot to change the light colour");
+        dc.Controls.Add(SmallLabel("Stages", 856, 24));
         stageCount = new DarkCombo { Location = new Point(908, 16), Width = 64 };
         for (int i = 1; i <= 8; i++) stageCount.Items.Add(i);
         stageCount.SelectedIndexChanged += (s, e) => { stages = stageCount.SelectedIndex + 1; if (edit >= stages) PickStage(0); if (inUse >= stages) inUse = 0; LayoutCards(); };
         dc.Controls.Add(stageCount);
-        slider = new Slider { Location = new Point(20, 144), Width = 760 };
+        slider = new Slider { Location = new Point(12, 148), Width = 764 };
         slider.ValueChanged += (s, e) => { if (loading) return; dpiVals[edit] = slider.Value; loading = true; dpiBox.Value = slider.Value; loading = false; cards[edit].Dpi = slider.Value; cards[edit].Invalidate(); };
-        int sMin = slider.Min, sMax = slider.Max;
-        var lo = new Label { Text = sMin.ToString("N0") + " DPI", AutoSize = true, Font = Ui.Body(8.25f), ForeColor = Grey, Location = new Point(24, 170) };
-        var hi = new Label { Text = sMax.ToString("N0") + " DPI", AutoSize = false, Size = new Size(120, 16), TextAlign = ContentAlignment.TopRight, Font = Ui.Body(8.25f), ForeColor = Grey, Location = new Point(780 - 4 - 120, 170) };
-        var minus = Pill("\u2212", new Point(800, 140), 32);
+        var minus = Pill("\u2212", new Point(800, 148), 32);
         minus.Click += (s, e) => slider.Value -= slider.Step;
-        var well = new Card { Location = new Point(840, 140), Size = new Size(92, 32), BackColor = Lowest, Radius = 8 };
+        var well = new Card { Location = new Point(840, 148), Size = new Size(92, 32), BackColor = Lowest, Radius = 8 };
         dpiBox = new NumericUpDown { Minimum = 100, Maximum = 10000, Increment = 50, Location = new Point(4, 7), Width = 108, BackColor = Lowest, ForeColor = Ink, BorderStyle = BorderStyle.None, TextAlign = HorizontalAlignment.Center, Font = Ui.Mono(10.5f) };
         dpiBox.ValueChanged += (s, e) => { if (!loading) slider.Value = (int)dpiBox.Value; };
         // The light spin arrows sit past the well's right edge and are clipped away: -/+, arrow keys and the wheel do that.
         well.Controls.Add(dpiBox);
-        var plus = Pill("+", new Point(940, 140), 32);
+        var plus = Pill("+", new Point(940, 148), 32);
         plus.Click += (s, e) => slider.Value += slider.Step;
-        dc.Controls.AddRange(new Control[] { slider, lo, hi, minus, well, plus });
+        minus.AccessibleName = "Lower the DPI"; plus.AccessibleName = "Raise the DPI";
+        dc.Controls.AddRange(new Control[] { slider, minus, well, plus });
 
         for (int i = 0; i < Map.Levels; i++)
         {
             int idx = i;
-            cards[i] = new StageCard { Num = i + 1, Location = new Point(20 + i * 120, 68), Size = new Size(112, 64) };
+            cards[i] = new StageCard { Num = i + 1, Location = new Point(20 + i * 120, 68), Size = new Size(112, 64) };   // LayoutCards sets the widths
             cards[i].Click += (s, e) => PickStage(idx);
-            cards[i].DoubleClick += (s, e) => PickColor(idx);
+            cards[i].MouseClick += (s, e) => { if (cards[idx].OnDot(e.Location)) PickColor(idx); };
             dc.Controls.Add(cards[i]);
         }
 
-        var rc = Box(p, 0, 208, 464, 128, "Polling rate (Hz)");
+        var rc = Box(p, 0, 220, 464, 136, "Polling rate (Hz)");
         // Warns that auto rate will overwrite a rate picked here. The link opens the Auto rate tab.
         const string warnText = "Auto rate is on and will change this. ", warnLink = "Open Auto rate";
-        autoWarn = new LinkLabel { AutoSize = true, Location = new Point(20, 40), ForeColor = Grey, Font = Ui.Body(9f), Text = warnText + warnLink,
+        autoWarn = new LinkLabel { AutoSize = true, Location = new Point(18, 40), ForeColor = Grey, Font = Ui.Body(9f), Text = warnText + warnLink,
                                    LinkArea = new LinkArea(warnText.Length, warnLink.Length), LinkColor = Ink, ActiveLinkColor = Grey, VisitedLinkColor = Ink };
         ((LinkLabel)autoWarn).LinkClicked += (s, e) => ShowPage(3);
         rc.Controls.Add(autoWarn);
         UpdateAutoWarn();
-        var seg = new Card { Location = new Point(20, 68), Size = new Size(424, 40), BackColor = Lowest, Radius = 8 };
+        var seg = new Card { Location = new Point(20, 68), Size = new Size(424, 48), BackColor = Lowest, Radius = 8 };
         for (int i = 0; i < Map.Rates.Length; i++)
         {
             int idx = i;
             var b = Pill(Map.Rates[i].ToString(), new Point(4 + i * 60, 4), 56);
+            b.Height = 40;
             ((RButton)b).Radius = 4; b.Font = Ui.Mono(9.75f);
             RateStyle(b, false);
             b.Click += (s, e) => SetRate(idx);
@@ -2003,37 +2259,41 @@ class MainForm : Form
         // Quick presets: one click writes rate, mode, High Performance, motion sync and sleep time.
         // DPI, LOD, debounce, ripple and angle snap are left as they are.
         // Each preset can be changed with the gear next to it; changes are kept in settings.ini.
-        var pc = Box(p, 476, 208, 516, 128, "Quick presets", "Set rate, mode, motion sync and sleep in one click");
+        var pc = Box(p, 476, 220, 516, 136, "Quick presets", "Set rate, mode, motion sync and sleep in one click");
         for (int i = 0; i < 3; i++)
         {
-            int idx = i, px = 20 + i * 162;
-            var b = Pill("", new Point(px, 72), 116);
+            int idx = i, px = 20 + i * 164;
+            var b = (RButton)Pill("", new Point(px, 68), 148);
+            b.Height = 48; b.Sub = ""; b.Padding = new Padding(12, 0, 36, 0);
             b.Click += (s, e) => ApplyPreset(LoadPreset(idx));
-            var g = Pill("\uE713", new Point(px + 120, 72), 32);
+            var g = (RButton)Pill("\uE713", new Point(px + 114, 78), 28);
+            g.Height = 28; g.Radius = 6; g.Over = b;
             g.Font = Ui.Icon(10.5f); g.ForeColor = Grey; g.AccessibleName = "Change preset " + (i + 1);
             g.Click += (s, e) => EditPreset(idx);
+            b.MouseEnter += (s, e) => g.Invalidate(); b.MouseLeave += (s, e) => g.Invalidate();
             presetTips.SetToolTip(g, "Change what this preset does");
             presetButtons[i] = b;
-            pc.Controls.Add(b); pc.Controls.Add(g);
+            pc.Controls.Add(b); pc.Controls.Add(g); g.BringToFront();
             ShowPreset(idx);
         }
 
-        var sc = Box(p, 0, 348, 992, p.Height - 348, "Sensor");
+        var sc = Box(p, 0, 368, 992, p.Height - 368, "Sensor");
         sc.Controls.Add(SmallLabel("Sensor mode", 20, 52));
-        modeBox = Combo(new Point(20, 76), 140, new[] { "LP", "HP" }, new[] { 0, 1 });
-        sc.Controls.Add(SmallLabel("Lift-off distance", 180, 52));
-        lodBox = Combo(new Point(180, 76), 140, new[] { "1 mm", "2 mm" }, new[] { 1, 2 });
-        highPerf = Toggle("High performance mode", new Point(340, 44));
-        hpTime = Combo(new Point(340, 76), 140, new[] { "30 s", "1 min", "2 min", "5 min", "10 min", "15 min" }, new[] { 3, 6, 12, 30, 60, 90 });
+        modeBox = Combo(new Point(20, 76), 160, new[] { "LP", "HP" }, new[] { 0, 1 });
+        sc.Controls.Add(SmallLabel("Lift-off distance", 200, 52));
+        lodBox = Combo(new Point(200, 76), 160, new[] { "1 mm", "2 mm" }, new[] { 1, 2 });
+        highPerf = Toggle("High performance mode", new Point(380, 44));
+        highPerf.Width = 220;
+        hpTime = Combo(new Point(380, 76), 160, new[] { "30 s", "1 min", "2 min", "5 min", "10 min", "15 min" }, new[] { 3, 6, 12, 30, 60, 90 });
         sc.Controls.Add(new Panel { Location = new Point(620, 20), Size = new Size(1, sc.Height - 40), BackColor = Line });
-        ripple = Toggle("Ripple control", new Point(644, 36));
-        angle = Toggle("Angle snap", new Point(644, 76));
-        msync = Toggle("Motion sync", new Point(644, 116));
-        foreach (var t in new[] { ripple, angle, msync }) t.Width = 320;
+        ripple = Toggle("Ripple control", new Point(644, 14), "Smooths out jitter. Turns angle snap off");
+        angle = Toggle("Angle snap", new Point(644, 62), "Straightens your lines. Turns ripple control off");
+        msync = Toggle("Motion sync", new Point(644, 110), "Times sensor reads to the polling rate");
+        foreach (var t in new[] { ripple, angle, msync }) t.Width = 336;
         // Redragon's app turns ripple control off when angle snap goes on, and the other way round.
         ripple.CheckedChanged += (s, e) => { if (ripple.Checked) angle.Checked = false; };
         angle.CheckedChanged += (s, e) => { if (angle.Checked) ripple.Checked = false; };
-        modeNote = Desc("Locked at 2000 Hz and above, as in Redragon's app", 20, 120, 580);
+        modeNote = Desc("Sensor mode is locked at 2000 Hz and above, as in Redragon's app", 20, 120, 580);
         sc.Controls.AddRange(new Control[] { modeBox, lodBox, highPerf, hpTime, ripple, angle, msync, modeNote });
         return p;
     }
@@ -2044,31 +2304,34 @@ class MainForm : Form
         // Opaque labels only in here: the meter refreshes them from inside the 8K input flood.
         var box = new Card { Location = new Point(0, 0), Size = p.Size, BackColor = Lowest, Cursor = Cursors.Cross };
         box.Controls.Add(Heading("Live polling rate", 20, 16));
-        box.Controls.Add(Desc("Move the mouse fast in circles over this box", 20, 40, 900));
-        // Fixed box, right-aligned: the unit stays put beside the number while the digits change.
-        liveHz = new Label { Text = "0", Font = Ui.Mono(88f), ForeColor = Ink, AutoSize = false, Size = new Size(440, 152), TextAlign = ContentAlignment.MiddleRight, Location = new Point(200, 136) };
+        box.Controls.Add(Desc("Move the mouse fast in circles over this box", 20, 40, 560));
+        liveHz = new HzLabel { Text = "0", Font = Ui.Mono(60f), ForeColor = Ink, AutoSize = false, Size = new Size(320, 100), Location = new Point(18, 72) };
         box.Controls.Add(liveHz);
-        box.Controls.Add(new Label { Text = "Hz", Font = Ui.Head(24f), ForeColor = Grey, AutoSize = true, Location = new Point(632, 224) });
         // Gap between reports: 0.125 ms = 8000 Hz, 0.25 = 4000, 0.5 = 2000, 1.0 = 1000. Shows the true
         // rate even when the mouse isn't moved fast enough to send a report in every slot.
-        var peakTile = new Card { Location = new Point(20, 372), Size = new Size(470, 56), Radius = 8 };
-        livePeak = new Label { Text = "Peak: -", Font = Ui.Mono(12f), ForeColor = Ink, AutoSize = true, Location = new Point(16, 17) };
-        peakTile.Controls.Add(livePeak);
-        var gapTile = new Card { Location = new Point(502, 372), Size = new Size(470, 56), Radius = 8 };
-        liveGap = new Label { Text = "Gap: -", Font = Ui.Mono(12f), ForeColor = Ink, AutoSize = true, Location = new Point(16, 17) };
-        gapTile.Controls.Add(liveGap);
-        box.Controls.Add(peakTile); box.Controls.Add(gapTile);
-        var reset = Pill("Reset peak", new Point(20, 444), 120);
-        reset.Click += (s, e) => { peak = 0; livePeak.Text = "Peak: -"; liveGap.Text = "Gap: -"; };
+        Func<string, int, int, Label> stat = (name, x, w) =>
+        {
+            box.Controls.Add(new Label { Text = name, Font = Ui.Body(9f), ForeColor = Grey, AutoSize = true, Location = new Point(x - 2, 104) });
+            var l = new Label { Text = "-", Font = Ui.Mono(12f), ForeColor = Ink, AutoSize = false, Size = new Size(w, 24), Location = new Point(x - 3, 124) };
+            box.Controls.Add(l);
+            return l;
+        };
+        livePeak = stat("Peak", 416, 120);
+        liveGap = stat("Average gap", 560, 220);
+        testRate = stat("Set on the mouse", 812, 160);
+        chart = new RateChart { Location = new Point(20, 188), Size = new Size(952, p.Height - 188 - 52), BackColor = Lowest, Cursor = Cursors.Cross };
+        box.Controls.Add(chart);
+        var reset = Pill("Reset", new Point(872, 20), 100);
+        reset.Click += (s, e) => { peak = 0; livePeak.Text = "-"; liveGap.Text = "-"; chart.Clear(); };
         box.Controls.Add(reset);
-        var accurate = Pill("Accurate 8K test", new Point(152, 444), 160, true);
+        var accurate = Pill("Accurate 8K test", new Point(704, 20), 160, true);
         accurate.Click += (s, e) => RunAccurateMeter();
         accurate.Visible = !Elevated;   // as admin this meter itself runs at Realtime
         box.Controls.Add(accurate);
         box.Controls.Add(Desc(Elevated
             ? "Running as admin with realtime priority while this tab is open, accurate up to 8000 Hz"
             : "This meter reads low above about 4000 Hz. \"Accurate 8K test\" opens a realtime meter that counts the full 8000 Hz.",
-            20, 492, 940));
+            20, p.Height - 36, 940));
         p.Controls.Add(box);
         return p;
     }
@@ -2115,50 +2378,67 @@ class MainForm : Form
     Panel BuildSettingsPage()
     {
         var p = Page();
-        var bk = Box(p, 0, 0, 490, 176, "Backup", "Settings are stored in the mouse itself. A backup holds all of them, with the macros and shortcuts your buttons use.");
+        // Three rows of equal-height pairs that fill the page.
+        const int r1 = 208, r2 = 168, y2 = r1 + 12, y3 = y2 + r2 + 12; int r3 = p.Height - y3;
+        var bk = Box(p, 0, 0, 490, r1, "Backup", "Settings are stored in the mouse itself. A backup holds all of them, with the macros and shortcuts your buttons use.");
         var backup = Pill("Back up settings", new Point(20, 88), 160);
         backup.Click += (s, e) => Backup();
         var restore = Pill("Restore a backup", new Point(192, 88), 160);
         restore.Click += (s, e) => Restore();
-        bk.Controls.AddRange(new Control[] { backup, restore });
+        lastBackup = Desc("", 20, 176, 450);
+        bk.Controls.AddRange(new Control[] { backup, restore, lastBackup, new Panel { Location = new Point(20, 160), Size = new Size(450, 1), BackColor = Line } });
+        ShowLastBackup();
 
-        var bp = Box(p, 0, 188, 490, 148, "Buttons and power");
-        bp.Controls.Add(SmallLabel("Debounce time", 20, 44));
-        debounceBox = Combo(new Point(20, 68), 140, new[] { "2 ms", "4 ms", "6 ms", "8 ms", "10 ms", "12 ms" }, new[] { 2, 4, 6, 8, 10, 12 });
-        bp.Controls.Add(SmallLabel("Mouse sleep time", 180, 44));
-        sleepBox = Combo(new Point(180, 68), 140, new[] { "1 min", "2 min", "3 min", "5 min", "10 min" }, new[] { 6, 12, 18, 30, 60 });
+        var bp = Box(p, 0, y2, 490, r2, "Buttons and power");
+        bp.Controls.Add(SmallLabel("Debounce time", 20, 52));
+        debounceBox = Combo(new Point(20, 76), 160, new[] { "2 ms", "4 ms", "6 ms", "8 ms", "10 ms", "12 ms" }, new[] { 2, 4, 6, 8, 10, 12 });
+        bp.Controls.Add(SmallLabel("Mouse sleep time", 192, 52));
+        sleepBox = Combo(new Point(192, 76), 160, new[] { "1 min", "2 min", "3 min", "5 min", "10 min" }, new[] { 6, 12, 18, 30, 60 });
         bp.Controls.AddRange(new Control[] { debounceBox, sleepBox });
-        bp.Controls.Add(Desc("Saved when you press Apply to Mouse (Ctrl+S)", 20, 112, 450));
+        bp.Controls.Add(Desc("Saved when you press Apply to mouse (Ctrl+S)", 20, 128, 450));
 
-        var fr = Box(p, 502, 348, 490, 120, "Factory reset", "Every setting and button back to how the mouse came. A backup is saved first.");
-        var frb = Pill("Reset to factory defaults", new Point(20, 68), 200);
-        frb.Click += (s, e) => FactoryReset();
-        fr.Controls.Add(frb);
+        Box(p, 0, y3, 490, r3, "Firmware", "This app doesn't update firmware. Use Redragon's own updater, with the mouse on the USB cable, because a failed firmware write can leave the mouse unusable.");
 
-        Box(p, 0, 348, 490, 120, "Firmware", "This app doesn't update firmware. Use Redragon's own updater, with the mouse on the USB cable, because a failed firmware write can leave the mouse unusable.");
-
-        var bt = Box(p, 502, 0, 490, 176, "Battery");
-        battDetail = new Label { Text = "Checking...", AutoSize = true, Location = new Point(20, 40), Font = Ui.Body(9f), ForeColor = Grey };
-        bt.Controls.Add(SmallLabel("Warn me at", 20, 84));
-        warnBox = Combo(new Point(20, 108), 140, new[] { "10%", "15%", "20%", "25%", "30%" }, new[] { 10, 15, 20, 25, 30 });
+        var bt = Box(p, 502, 0, 490, r1, "Battery");
+        battBig = new Label { Text = "-", AutoSize = false, Size = new Size(116, 48), Location = new Point(14, 44), Font = Ui.Mono(28f), ForeColor = Ink };
+        battBar = new LevelBar { Location = new Point(140, 48), Width = 330, Mark = Threshold };
+        battDetail = new Label { Text = "Checking...", AutoSize = true, MaximumSize = new Size(334, 0), Location = new Point(138, 68), Font = Ui.Body(9f), ForeColor = Grey };
+        bt.Controls.Add(SmallLabel("Warn me at", 20, 116));
+        warnBox = Combo(new Point(20, 140), 160, new[] { "10%", "15%", "20%", "25%", "30%" }, new[] { 10, 15, 20, 25, 30 });
         SetCombo(warnBox, Threshold);
-        warnBox.SelectedIndexChanged += (s, e) => { cfg["warnAt"] = GetCombo(warnBox).ToString(); SaveCfg(); warned.Clear(); };
-        var checkNow = Pill("Check now", new Point(172, 108), 120);
+        warnBox.SelectedIndexChanged += (s, e) => { cfg["warnAt"] = GetCombo(warnBox).ToString(); SaveCfg(); warned.Clear(); battBar.Mark = Threshold; };
+        var checkNow = Pill("Check now", new Point(192, 140), 120);
         checkNow.Click += (s, e) => CheckBattery();
-        bt.Controls.AddRange(new Control[] { battDetail, warnBox, checkNow });
-        bt.Controls.Add(Desc("A tray notification comes at this level, then again at 10% and 5%", 20, 148, 450));
+        bt.Controls.AddRange(new Control[] { battBig, battBar, battDetail, warnBox, checkNow });
+        bt.Controls.Add(Desc("A tray notification comes at this level, then again at 10% and 5%", 20, 180, 450));
 
-        var ap = Box(p, 502, 188, 490, 148, "Background");
-        trayCloseSwitch = Toggle("Keep running in the tray when closed", new Point(20, 52));
+        var ap = Box(p, 502, y2, 490, r2, "Background");
+        trayCloseSwitch = Toggle("Keep running in the tray when closed", new Point(20, 52), "Auto rate and battery warnings stop when M933 exits");
         trayCloseSwitch.Width = 440;
         trayCloseSwitch.Checked = CfgInt("closeToTray", 1) == 1;
         trayCloseSwitch.CheckedChanged += (s, e) => { cfg["closeToTray"] = trayCloseSwitch.Checked ? "1" : "0"; SaveCfg(); };
-        startupSwitch = Toggle("Start with Windows (in the tray)", new Point(20, 92));
+        startupSwitch = Toggle("Start with Windows", new Point(20, 104), "Opens in the tray when you sign in");
         startupSwitch.Width = 440;
         startupSwitch.Checked = StartupOn();
         startupSwitch.CheckedChanged += (s, e) => SetStartup(startupSwitch.Checked);
         ap.Controls.AddRange(new Control[] { trayCloseSwitch, startupSwitch });
+
+        var fr = Box(p, 502, y3, 490, r3, "Factory reset", "Every setting and button back to how the mouse came. A backup is saved first.");
+        var frb = Pill("Reset to factory defaults", new Point(20, 76), 200);
+        frb.Click += (s, e) => FactoryReset();
+        fr.Controls.Add(frb);
         return p;
+    }
+
+    void ShowLastBackup()
+    {
+        if (lastBackup == null) return;
+        try
+        {
+            var last = Directory.Exists(backupDir) ? new DirectoryInfo(backupDir).GetFiles("*.bin").OrderByDescending(f => f.LastWriteTime).FirstOrDefault() : null;
+            lastBackup.Text = last == null ? "No backups yet" : "Last backup: " + last.LastWriteTime.ToString("d MMM yyyy, HH:mm");
+        }
+        catch { lastBackup.Text = ""; }
     }
 
     // ---- sensor, button and power settings ----
@@ -2166,7 +2446,7 @@ class MainForm : Form
     CheckBox highPerf, ripple, angle, msync;
     Label modeNote;
 
-    Label SmallLabel(string t, int x, int y) { return new Label { Text = t, AutoSize = true, Location = new Point(x, y), Font = Ui.Label(9f), ForeColor = Ink }; }
+    Label SmallLabel(string t, int x, int y) { return new Label { Text = t, AutoSize = true, Location = new Point(x - 2, y), Font = Ui.Label(9f), ForeColor = Ink }; }
 
     ComboBox Combo(Point p, int w, string[] names, int[] vals)
     {
@@ -2185,9 +2465,9 @@ class MainForm : Form
     }
     int GetCombo(ComboBox c) { return ((List<int>)c.Tag)[Math.Max(0, c.SelectedIndex)]; }
 
-    CheckBox Toggle(string t, Point p)
+    CheckBox Toggle(string t, Point p, string note = null)
     {
-        return new Switch { Text = t, Location = p, Size = new Size(260, 28), ForeColor = Ink };
+        return new Switch { Text = t, Note = note, Location = p, Size = new Size(260, note == null ? 28 : 40), ForeColor = Ink };
     }
 
     static bool HighRate(byte code) { return code == 0x10 || code == 0x20 || code == 0x40; }
@@ -2232,14 +2512,18 @@ class MainForm : Form
         mouseView.Markers = i == 4;
     }
 
+    // The stages in use share the full width of the row.
     void LayoutCards()
     {
+        int w = Math.Min(312, (952 - 8 * (stages - 1)) / stages);
         for (int i = 0; i < Map.Levels; i++)
         {
             cards[i].Visible = i < stages;
+            if (i < stages) cards[i].Bounds = new Rectangle(20 + i * (w + 8), 68, w, 64);
             cards[i].Dpi = dpiVals[i]; cards[i].Bar = colors[i]; cards[i].Selected = i == inUse;
             cards[i].Invalidate();
         }
+        slider.SetMarks(Enumerable.Range(0, stages).Where(i => i != edit).Select(i => new KeyValuePair<int, Color>(dpiVals[i], colors[i])));
     }
 
     void PickStage(int i)
@@ -2297,12 +2581,69 @@ class MainForm : Form
         dirty = d;
         foreach (var b in applyButtons)
         {
-            b.Text = d ? "Apply to Mouse *" : "Apply to Mouse";
-            b.BackColor = d ? Red : High; b.ForeColor = d ? Color.White : Ink;
+            b.BackColor = d ? Red : High; b.ForeColor = d ? Color.White : Grey;   // quiet until there is something to save
             b.FlatAppearance.BorderColor = d ? Red : Line;
             b.Invalidate();
         }
-        if (d) Status("Unsaved changes. Press Apply to Mouse (Ctrl+S) to save them to the mouse.");
+        if (d) Status("Unsaved changes. Press Apply to mouse (Ctrl+S) to save them to the mouse.");
+    }
+
+    // ---- changes made on the mouse itself (its DPI button) ----
+    readonly ChangeWatch changes = new ChangeWatch();
+    System.Windows.Forms.Timer rescan;
+    bool changeReading, changeAgain;
+
+    void SetupChanges()
+    {
+        changes.Changed += () => { try { BeginInvoke((Action)MouseChanged); } catch { } };   // no window yet, or closing
+        Task.Run((Action)changes.Scan);
+        // Plugging in the cable or the receiver sends a burst of messages: look once, after they stop.
+        rescan = new System.Windows.Forms.Timer { Interval = 1000 };
+        rescan.Tick += (s, e) => { rescan.Stop(); Task.Run((Action)changes.Scan); };
+    }
+
+    // Reads the stage and the rate again. Not while hidden in the tray: opening the window reads everything anyway.
+    void MouseChanged()
+    {
+        if (mem == null || !Visible) return;
+        if (changeReading) { changeAgain = true; return; }
+        changeReading = true;
+        var seen = mem;
+        Task.Run(() =>
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                Thread.Sleep(i == 0 ? 30 : 250);
+                try { using (var m = Mouse.Open()) return m.ReadFlash(0, 6); } catch { }
+            }
+            return null;
+        }).ContinueWith(t =>
+        {
+            changeReading = false;
+            if (t.Result != null && mem == seen) ShowChange(t.Result);   // otherwise everything was read again meanwhile
+            if (changeAgain) { changeAgain = false; MouseChanged(); }
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    // now: the first 6 bytes of the settings (rate, number of stages, stage in use, each with its check byte).
+    void ShowChange(byte[] now)
+    {
+        if (!Map.PairOk(now, Map.Rate) || !Map.PairOk(now, Map.LevelCount) || !Map.PairOk(now, Map.CurrentLevel)) return;
+        int stage = now[Map.CurrentLevel];
+        bool moved = stage != mem[Map.CurrentLevel];
+        Array.Copy(now, mem, now.Length);
+        if (!dirty)
+        {
+            ShowMem();
+            if (moved) Status("Stage " + (inUse + 1) + " (" + dpiVals[inUse] + " DPI) is in use, changed on the mouse.");
+            return;
+        }
+        // Unsaved edits stay as they are; only the selection and the rate follow the mouse.
+        suppressDirty = true;
+        try { if (stage < stages) PickStage(stage); } finally { suppressDirty = false; }
+        for (int i = 0; i < rateButtons.Count; i++) RateStyle(rateButtons[i], mem[Map.Rate] == Map.RateCodes[i]);
+        modeBox.Enabled = !HighRate(mem[Map.Rate]); modeNote.Visible = !modeBox.Enabled;
+        MarkPresets(); RateKnown(mem[Map.Rate]);
     }
 
     // Asks before throwing away unsaved edits. Returns false if the user cancels.
@@ -2335,15 +2676,16 @@ class MainForm : Form
     Panel BuildButtonsPage()
     {
         var p = Page();
-        var c = Box(p, 0, 0, 992, 72 + Btn.Slots * 48 + 4, "Buttons", "Click a function to change it. Changes are saved to the mouse right away and read back to check.");
+        var c = Box(p, 0, 0, 992, p.Height, "Buttons", "Click a function to change it. Changes are saved to the mouse right away and read back to check.");
         for (int i = 0; i < Btn.Slots; i++)
         {
-            int s = Btn.Order[i], y = 72 + i * 48, row = i;
-            var mark = new RowMarker { Num = i + 1, Location = new Point(20, y + 4) };
+            int s = Btn.Order[i], y = 80 + i * 68, row = i;
+            var mark = new RowMarker { Num = i + 1, Location = new Point(20, y + 12) };
             c.Controls.Add(mark);
-            c.Controls.Add(new Label { Text = Btn.Names[s], AutoSize = false, Size = new Size(180, 32), TextAlign = ContentAlignment.MiddleLeft, Location = new Point(56, y), Font = Ui.Body(9.75f), ForeColor = Ink });
-            var b = Pill("-", new Point(240, y), 540);
-            b.TextAlign = ContentAlignment.MiddleLeft; b.Padding = new Padding(12, 0, 0, 0);
+            c.Controls.Add(new Label { Text = Btn.Names[s], AutoSize = false, Size = new Size(180, 48), TextAlign = ContentAlignment.MiddleLeft, Location = new Point(56, y), Font = Ui.Body(9.75f), ForeColor = Ink });
+            var b = (RButton)Pill("-", new Point(240, y), 732);
+            b.Height = 48; b.Chevron = true;
+            b.TextAlign = ContentAlignment.MiddleLeft; b.Padding = new Padding(16, 0, 0, 0);
             b.Click += (sn, e) => EditButton(s);
             // Pointing at a row (or tabbing to it) lights up the same number on the mouse photo.
             Action<bool> light = on => { mark.Hot = on; if (on) mouseView.Hot = row; else if (mouseView.Hot == row) mouseView.Hot = -1; };
@@ -2351,12 +2693,14 @@ class MainForm : Form
             b.MouseLeave += (sn, e) => light(false); b.LostFocus += (sn, e) => light(false);
             btnFunc[s] = b; c.Controls.Add(b);
         }
-        var reload = Pill("Read again", new Point(800, 72), 172);
+        int fy = p.Height - 56;
+        c.Controls.Add(new Panel { Location = new Point(20, fy - 24), Size = new Size(952, 1), BackColor = Line });
+        c.Controls.Add(Desc("Left click always stays on at least one button, so you can't lock yourself out", 20, fy + 8, 560));
+        var reload = Pill("Read again", new Point(688, fy), 136);
         reload.Click += (s, e) => LoadButtons();
-        var reset = Pill("Default buttons", new Point(800, 112), 172);
+        var reset = Pill("Default buttons", new Point(836, fy), 136);
         reset.Click += (s, e) => ResetButtons();
         c.Controls.AddRange(new Control[] { reload, reset });
-        c.Controls.Add(Desc("Left click always stays on at least one button, so you can't lock yourself out.", 800, 160, 172));
         return p;
     }
 
@@ -2598,6 +2942,7 @@ class MainForm : Form
             var nm = new TextBox { Text = name, MaxLength = 30 };
             Field(f, nm, 20, 38, 420, 32);
             var list = new ListBox { Location = new Point(20, 84), Size = new Size(260, 330), BackColor = Lowest, ForeColor = Ink, BorderStyle = BorderStyle.None, Font = Ui.Mono(9.5f), IntegralHeight = false };
+            list.HandleCreated += (s, e) => { try { SetWindowTheme(list.Handle, "DarkMode_Explorer", null); } catch { } };   // dark scroll bar
             f.Controls.Add(list);
             var info = new Label { AutoSize = true, Location = new Point(20, 420), ForeColor = Grey, Font = Ui.Body(9f) };
             f.Controls.Add(info);
@@ -2761,7 +3106,24 @@ class MainForm : Form
     {
         var p = LoadPreset(i);
         presetButtons[i].Text = p.Name;
+        ((RButton)presetButtons[i]).Sub = (p.Rate < 0 ? "Keeps rate" : Map.RateName((byte)p.Rate)) + ", " + (p.Mode == 1 ? "HP" : "LP");
+        MarkPresets();
         presetTips.SetToolTip(presetButtons[i], Describe(p));
+    }
+
+    // Red border on the preset whose settings are all on the mouse now.
+    void MarkPresets()
+    {
+        for (int i = 0; i < presetButtons.Length; i++)
+        {
+            var b = (RButton)presetButtons[i];
+            if (b == null) continue;
+            var p = LoadPreset(i);
+            bool on = mem != null && (p.Rate < 0 || mem[Map.Rate] == p.Rate) && mem[Map.Mode] == p.Mode && mem[Map.HighPerf] == p.HighPerf
+                      && mem[Map.MotionSync] == p.MotionSync && mem[Map.Sleep] == p.Sleep;
+            b.FlatAppearance.BorderColor = on ? Red : Line; b.Edge = on ? 2f : 1f;
+            b.Invalidate();
+        }
     }
 
     // The gear: a small dialog to change one preset.
@@ -2842,6 +3204,7 @@ class MainForm : Form
     {
         suppressDirty = true;
         try { ShowMemCore(); } finally { suppressDirty = false; }
+        MarkPresets();
         RateKnown(mem[Map.Rate]);   // reads, presets, saves and restores all come through here
     }
 
@@ -2870,7 +3233,7 @@ class MainForm : Form
         {
             mem[Map.Rate] = code; mem[Map.Rate + 1] = (byte)(0x55 - code);
             for (int i = 0; i < rateButtons.Count; i++) RateStyle(rateButtons[i], i == idx);
-            peak = 0; RateKnown(code);
+            peak = 0; RateKnown(code); MarkPresets();
             modeBox.Enabled = !HighRate(code); modeNote.Visible = !modeBox.Enabled;
             Status("Polling rate set to " + Map.Rates[idx] + " Hz and verified on the mouse."
                 + (CfgInt("autoRate", 0) == 1 ? " Auto rate is on, so it will change this again within a minute." : ""), CfgInt("autoRate", 0) == 1);
@@ -2918,6 +3281,7 @@ class MainForm : Form
         Directory.CreateDirectory(backupDir);
         var f = System.IO.Path.Combine(backupDir, string.Format("m933-{0:yyyyMMdd-HHmmss}-{1}.bin", DateTime.Now, tag));
         File.WriteAllBytes(f, b.ToBytes());
+        ShowLastBackup();
         return f;
     }
 
@@ -3021,6 +3385,7 @@ class MainForm : Form
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
 
     // Black title bar and window border (Windows 11; older Windows ignores these and keeps its own).
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] static extern int SetWindowTheme(IntPtr hwnd, string app, string ids);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
     void DarkTitleBar() { DarkTitle(Handle); }
     static void DarkTitle(IntPtr h)
@@ -3102,6 +3467,7 @@ class MainForm : Form
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == 0x0219 && rescan != null) { rescan.Stop(); rescan.Start(); }   // WM_DEVICECHANGE
         if (m.Msg == 0x00FF && battArmed && !MeterOn)
         {
             HDR h; uint size = (uint)Marshal.SizeOf(typeof(HDR));
@@ -3144,7 +3510,7 @@ class MainForm : Form
         if (secs < 0.25) return;
         double hz = count / secs;
         count = 0; windowStart = now;
-        liveHz.Text = Math.Round(hz).ToString("N0");
+        liveHz.Text = Math.Round(hz).ToString();
         // Average gap between reports while moving = moving time / reports. Windows sometimes hands
         // reports over in small batches (same timestamp), so single gaps jump around, but the total
         // time doesn't. Pauses over 20 ms are left out; smoothed over the last second (4 windows).
@@ -3156,11 +3522,12 @@ class MainForm : Form
         if (tN >= 50 && tSum > 0)
         {
             double avg = tSum / tN;
-            liveGap.Text = string.Format("Gap: {0:0.000} ms  (= {1:N0} Hz)", avg, 1000 / avg);
+            liveGap.Text = string.Format("{0:0.000} ms ({1:0} Hz)", avg, 1000 / avg);
             if (liveGap.Visible) liveGap.Refresh();
         }
-        if (hz > peak) { peak = hz; livePeak.Text = "Peak: " + Math.Round(peak).ToString("N0") + " Hz"; }
-        if (liveHz.Visible) { liveHz.Refresh(); livePeak.Refresh(); }
+        if (hz > peak) { peak = hz; livePeak.Text = Math.Round(peak) + " Hz"; }
+        bool drawn = chart.Push(hz);
+        if (liveHz.Visible) { liveHz.Refresh(); livePeak.Refresh(); if (drawn) chart.Refresh(); }
     }
 }
 
