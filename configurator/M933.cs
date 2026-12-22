@@ -1201,7 +1201,7 @@ class RateChart : Control
 }
 
 // The mouse picture, drawn centred: redragon.png if it is next to the exe (as with redragon.ico), else the built-in
-// mouse.png, which art/mouse.py draws. Both are 205x383 with a transparent background.
+// mouse.png. Both are 205x383 with a transparent background.
 class MouseView : Control
 {
     static Image img;

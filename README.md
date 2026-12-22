@@ -66,7 +66,7 @@ Windows may warn about an unknown publisher: see the [code signing policy](#code
 | `configurator/setup-8k-meter.ps1` | Sets up the separate accurate 8 kHz meter for Windows accounts that aren't administrators. |
 | `build.ps1` | Builds everything. |
 | `tests/setup.ps1` | Installs, starts, updates and removes M933 on a clean machine. GitHub runs it on every change. |
-| `art/` | Scripts that draw the mouse picture and the icon. |
+| `art/` | The script that draws the icon. |
 | `configurator/dumps/` | Memory dumps taken while changing one setting at a time. This is how the protocol was decoded. |
 | `native/` | Small tools that count HID and raw-input reports. `RawRate.cs` is also the app's accurate meter, `M933Meter.exe`. |
 | `docs/` | Screenshots for this README. |
@@ -136,3 +136,5 @@ Releases aren't code-signed yet, so Windows shows an unknown publisher and may w
 ## Licence
 
 [MIT](LICENSE). Redragon and M933 are names of their owner. This project isn't affiliated with or endorsed by Redragon, and the licence covers only what is in this repo.
+
+The product photo of the mouse (`configurator/mouse.png`, also visible in the screenshots in `docs/`) belongs to its owner and isn't covered by the MIT licence.

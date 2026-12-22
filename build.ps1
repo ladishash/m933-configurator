@@ -2,7 +2,7 @@
 #   .\build.ps1              the app, the CLI, the meter and build\M933-Setup-<version>.exe
 #   .\build.ps1 -Only app    without Setup
 #   .\build.ps1 -Only setup  only Setup, from the exes already in configurator\ (so they can be signed in between)
-param([string]$Version = '1.1.0', [ValidateSet('all', 'app', 'setup')][string]$Only = 'all')
+param([string]$Version = '1.1.1', [ValidateSet('all', 'app', 'setup')][string]$Only = 'all')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $app = Join-Path $root 'configurator'
