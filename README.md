@@ -4,6 +4,18 @@ An unofficial configurator for the **Redragon M933-ULT** wireless gaming mouse, 
 
 > Not affiliated with or endorsed by Redragon. The protocol was worked out by reading the mouse's settings memory while changing one setting at a time in Redragon's app. Use at your own risk: the app backs up your settings before big changes, but you are writing to your mouse's memory.
 
+![The DPI & Rate tab: DPI stages, polling rate, quick presets and sensor settings](docs/dpi.png)
+
+| Buttons | Auto rate |
+|---|---|
+| [![The Buttons tab: a function for each of the 5 buttons, numbered on a photo of the mouse](docs/buttons.png)](docs/buttons.png) | [![The Auto rate tab: polling rates for games, everything else and the USB cable](docs/auto-rate.png)](docs/auto-rate.png) |
+
+| Live test | Settings |
+|---|---|
+| [![The Live test tab: the current polling rate and a chart of the last 20 seconds](docs/live-test.png)](docs/live-test.png) | [![The Settings tab: backup, battery, debounce, sleep time and factory reset](docs/settings.png)](docs/settings.png) |
+
+The screenshots show sample data, including the Live test readings.
+
 ## Install
 
 You need the Redragon M933-ULT and 64-bit Windows 10 or 11. Nothing else has to be installed.
@@ -55,6 +67,7 @@ Windows may warn about an unknown publisher, because the app isn't code-signed.
 | `configurator/M933Meter.exe`, `setup-8k-meter.ps1` | Separate accurate 8 kHz meter. |
 | `configurator/dumps/` | Memory dumps taken while changing one setting at a time. This is how the protocol was decoded. |
 | `native/` | Small tools that count HID and raw-input reports. |
+| `docs/` | Screenshots for this README. |
 | `index.html` | A browser-based mouse polling-rate tester. |
 | `backup/` | Scripts that add the OM76 sensor to the Mode Select and LOD lists in Redragon's app. |
 
