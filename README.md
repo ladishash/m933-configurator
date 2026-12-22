@@ -22,11 +22,11 @@ An unofficial configurator for the **Redragon M933-ULT** wireless gaming mouse, 
 
   Left click can't be removed from every button, so you can't lock yourself out.
 - **Macro recorder:** up to 70 steps, with a fixed delay or your real timing. A macro plays once, a set number of times, while held, or until the button is pressed again.
-- **Auto rate:** switches to your gaming rate while a fullscreen game is in front and a lower rate otherwise, to save battery. On the USB cable it uses a separate cable rate.
-- **Quick presets:** three one-click presets for rate, mode, motion sync and sleep. Each one can be changed with its ⚙ button.
-- **Battery:** the percent is worked out from the voltage, the same way Redragon's driver does it (a 21-point table plus smoothing). It reads only right after the mouse moves, so an idle mouse is never woken. It shows in the tray with low-battery warnings and keeps a battery log.
+- **Auto rate:** switches to your gaming rate while a fullscreen game is in front and a lower rate otherwise, to save battery. On the USB cable it uses a separate cable rate. To avoid needless writes to the mouse's memory, it switches to the gaming rate within about 4 seconds but keeps it when you alt-tab, until the game closes or the mouse has been in use for 15 seconds in another app, or a minute in a chat app (Discord, WhatsApp and others; `chatApps=` in `settings.ini` changes the list). Typing doesn't count, because a still mouse uses little battery. With the low battery saver, it holds 1000 Hz or less below a level you choose until you charge the mouse.
+- **Quick presets:** three one-click presets for rate, mode, motion sync and sleep. Each one can be changed with the gear button next to it.
+- **Battery:** the percent is worked out from the voltage, the same way Redragon's driver does it (a 21-point table plus smoothing). It reads only right after the mouse moves, so an idle mouse is never woken. It shows in the tray with low-battery warnings, keeps a battery log and estimates the hours of use left from it.
 - **Live test:** a polling-rate meter using raw input.
-- **Backup:** back up and restore settings, and reset to factory defaults.
+- **Backup:** back up and restore settings, including the macros and shortcuts your buttons use, and reset to factory defaults. Older backups, which hold settings only, still work.
 - **CLI:** `M933cli.exe` for scripting.
 
 ## Files
