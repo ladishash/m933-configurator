@@ -320,18 +320,31 @@ static class Map
     public static byte[] Pair(int v) { return new[] { (byte)v, (byte)(0x55 - v) }; }
     public static bool PairOk(byte[] m, int a) { return (byte)(m[a] + m[a + 1]) == 0x55; }
 
-    // DPI entry: [lo, lo, hi, check]; raw = dpi/10 - 1 (10-bit), top bits repeated for X and Y in hi.
+    // DPI entry: [lo, lo, hi, check] with a 10-bit number, its top bits repeated for X and Y in hi. The other bits
+    // of hi say how to read it, the way Redragon's app does for this sensor (OM76):
+    //   up to 10000: dpi/10 - 1      10100 to 30000: dpi/100, flag 0x22      30200 to 45000: dpi/200, flag 0x33
+    public const int MinDpi = 100, MaxDpi = 45000;
     public static int DecodeDpi(byte[] m, int i)
     {
-        int a = DpiTable + 4 * i;
-        int raw = m[a] | (((m[a + 2] >> 2) & 3) << 8);
-        return (raw + 1) * 10;
+        int a = DpiTable + 4 * i, hi = m[a + 2];
+        int raw = m[a] | (((hi >> 2) & 3) << 8);
+        int dpi = (hi & 0x22) != 0 ? raw * 100 : (raw + 1) * 10;
+        return (hi & 0x11) != 0 ? dpi * 2 : dpi;
+    }
+    public static bool DpiOk(byte[] m, int i) { int a = DpiTable + 4 * i; return (byte)(m[a] + m[a + 1] + m[a + 2] + m[a + 3]) == 0x55; }
+    // The steps Redragon's app offers: 10, above 10000 100, and above 26000 200.
+    public static int DpiStep(int dpi) { return dpi <= 10000 ? 10 : dpi <= 26000 ? 100 : 200; }
+    public static int SnapDpi(int dpi)
+    {
+        dpi = Math.Max(MinDpi, Math.Min(MaxDpi, dpi));
+        return dpi / DpiStep(dpi) * DpiStep(dpi);
     }
     public static byte[] EncodeDpi(int dpi)
     {
-        if (dpi < 100 || dpi > 10000) throw new ArgumentException("DPI must be 100 to 10000");
-        int raw = dpi / 10 - 1, h = (raw >> 8) & 3;
-        byte lo = (byte)raw, hi = (byte)((h << 2) | (h << 6));
+        if (dpi != SnapDpi(dpi)) throw new ArgumentException("The mouse can't store " + dpi + " DPI");
+        int raw = dpi <= 10000 ? dpi / 10 - 1 : dpi <= 30000 ? dpi / 100 : dpi / 200;
+        int flag = dpi <= 10000 ? 0 : dpi <= 30000 ? 0x22 : 0x33, h = raw >> 8;
+        byte lo = (byte)raw, hi = (byte)(flag | (h << 2) | (h << 6));
         return new[] { lo, lo, hi, (byte)(0x55 - lo - lo - hi) };
     }
     public static Color DecodeColor(byte[] m, int i) { int a = DpiColors + 4 * i; return Color.FromArgb(m[a], m[a + 1], m[a + 2]); }
@@ -1005,13 +1018,16 @@ class LogoMark : Control
 // the low values people use most aren't squeezed into one end. The other stages show as dots in their light colour.
 class Slider : KeyControl
 {
-    public int Min = 100, Max = 10000, Step = 50;
-    static readonly int[] Ticks = { 100, 200, 400, 800, 1600, 3200, 6400, 10000 };
+    public const int Min = Map.MinDpi, Max = Map.MaxDpi;
+    static readonly int[] Ticks = { 100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600, Max };
     static readonly Font tickFont = Ui.Body(8.25f);
     readonly List<KeyValuePair<int, Color>> marks = new List<KeyValuePair<int, Color>>();
     int v = 400;
     public event EventHandler ValueChanged;
-    public int Value { get { return v; } set { int n = Math.Max(Min, Math.Min(Max, value / Step * Step)); if (n != v) { v = n; Invalidate(); if (ValueChanged != null) ValueChanged(this, EventArgs.Empty); } } }
+    public int Value { get { return v; } set { int n = Math.Max(Min, Math.Min(Max, value)), s = StepAt(n); n = n / s * s; if (n != v) { v = n; Invalidate(); if (ValueChanged != null) ValueChanged(this, EventArgs.Empty); } } }
+    static int StepAt(int dpi) { return Math.Max(50, Map.DpiStep(dpi)); }
+    public int StepUp { get { return StepAt(v + 1); } }
+    public int StepDown { get { return StepAt(v); } }
     public Slider() { Height = 48; }
     public void SetMarks(IEnumerable<KeyValuePair<int, Color>> m) { marks.Clear(); marks.AddRange(m); Invalidate(); }
     float X(int dpi) { return 8 + (float)((Width - 16) * Math.Log(Math.Max(Min, Math.Min(Max, dpi)) / (double)Min) / Math.Log(Max / (double)Min)); }
@@ -1041,13 +1057,14 @@ class Slider : KeyControl
     void Set(int mx)
     {
         double t = Math.Max(0, Math.Min(1, (mx - 8) / (double)(Width - 16)));
-        Value = (int)Math.Round(Min * Math.Pow(Max / (double)Min, t) / Step) * Step;
+        double dpi = Min * Math.Pow(Max / (double)Min, t); int s = StepAt((int)dpi);
+        Value = (int)Math.Round(dpi / s) * s;
     }
     protected override bool IsInputKey(Keys k) { return k == Keys.Left || k == Keys.Right || k == Keys.Up || k == Keys.Down || base.IsInputKey(k); }
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        if (e.KeyCode == Keys.Right || e.KeyCode == Keys.Up) { Value += Step; e.Handled = true; }
-        else if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Down) { Value -= Step; e.Handled = true; }
+        if (e.KeyCode == Keys.Right || e.KeyCode == Keys.Up) { Value += StepUp; e.Handled = true; }
+        else if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Down) { Value -= StepDown; e.Handled = true; }
         else base.OnKeyDown(e);
     }
     protected override void OnMouseDown(MouseEventArgs e) { Focus(); if (e.Button == MouseButtons.Left) Set(e.X); }
@@ -2241,16 +2258,16 @@ class MainForm : Form
         stageCount.SelectedIndexChanged += (s, e) => { stages = stageCount.SelectedIndex + 1; if (edit >= stages) PickStage(0); if (inUse >= stages) inUse = 0; LayoutCards(); };
         dc.Controls.Add(stageCount);
         slider = new Slider { Location = new Point(12, 148), Width = 764 };
-        slider.ValueChanged += (s, e) => { if (loading) return; dpiVals[edit] = slider.Value; loading = true; dpiBox.Value = slider.Value; loading = false; cards[edit].Dpi = slider.Value; cards[edit].Invalidate(); };
+        slider.ValueChanged += (s, e) => { if (loading) return; dpiVals[edit] = slider.Value; ShowDpi(slider.Value); cards[edit].Dpi = slider.Value; cards[edit].Invalidate(); };
         var minus = Pill("\u2212", new Point(800, 148), 32);
-        minus.Click += (s, e) => slider.Value -= slider.Step;
+        minus.Click += (s, e) => slider.Value -= slider.StepDown;
         var well = new Card { Location = new Point(840, 148), Size = new Size(92, 32), BackColor = Lowest, Radius = 8 };
-        dpiBox = new NumericUpDown { Minimum = 100, Maximum = 10000, Increment = 50, Location = new Point(4, 7), Width = 108, BackColor = Lowest, ForeColor = Ink, BorderStyle = BorderStyle.None, TextAlign = HorizontalAlignment.Center, Font = Ui.Mono(10.5f) };
-        dpiBox.ValueChanged += (s, e) => { if (!loading) slider.Value = (int)dpiBox.Value; };
+        dpiBox = new NumericUpDown { Minimum = Map.MinDpi, Maximum = Map.MaxDpi, Increment = 50, Location = new Point(4, 7), Width = 108, BackColor = Lowest, ForeColor = Ink, BorderStyle = BorderStyle.None, TextAlign = HorizontalAlignment.Center, Font = Ui.Mono(10.5f) };
+        dpiBox.ValueChanged += (s, e) => { if (!loading) { slider.Value = (int)dpiBox.Value; ShowDpi(slider.Value); } };
         // The light spin arrows sit past the well's right edge and are clipped away: -/+, arrow keys and the wheel do that.
         well.Controls.Add(dpiBox);
         var plus = Pill("+", new Point(940, 148), 32);
-        plus.Click += (s, e) => slider.Value += slider.Step;
+        plus.Click += (s, e) => slider.Value += slider.StepUp;
         minus.AccessibleName = "Lower the DPI"; plus.AccessibleName = "Raise the DPI";
         dc.Controls.AddRange(new Control[] { slider, minus, well, plus });
 
@@ -2557,8 +2574,16 @@ class MainForm : Form
     void PickStage(int i)
     {
         edit = inUse = i;
-        loading = true; slider.Value = dpiVals[i]; dpiBox.Value = dpiVals[i]; loading = false;
+        loading = true; slider.Value = dpiVals[i]; loading = false;
+        ShowDpi(dpiVals[i]);
         LayoutCards();
+    }
+
+    // The number box, with arrow and wheel steps that fit the range it's in.
+    void ShowDpi(int dpi)
+    {
+        bool was = loading;
+        loading = true; dpiBox.Increment = slider.StepUp; dpiBox.Value = dpi; loading = was;
     }
 
     void Status(string s, bool error = false) { status.Text = s; status.ForeColor = error ? ErrorInk : Grey; }
@@ -3242,7 +3267,7 @@ class MainForm : Form
         {
             RateStyle(rateButtons[i], mem[Map.Rate] == Map.RateCodes[i]);
         }
-        for (int i = 0; i < Map.Levels; i++) { dpiVals[i] = Math.Max(100, Math.Min(10000, Map.DecodeDpi(mem, i))); colors[i] = Map.DecodeColor(mem, i); }
+        for (int i = 0; i < Map.Levels; i++) { dpiVals[i] = Math.Max(Map.MinDpi, Math.Min(Map.MaxDpi, Map.DecodeDpi(mem, i))); colors[i] = Map.DecodeColor(mem, i); }
         stages = Math.Max(1, Math.Min(8, (int)mem[Map.LevelCount]));
         inUse = Math.Min(mem[Map.CurrentLevel], stages - 1);
         stageCount.SelectedIndex = stages - 1;
@@ -3279,7 +3304,13 @@ class MainForm : Form
         if (mem == null) { LoadAll(); if (mem == null) return; }
         int n = stages, cur = inUse < n ? inUse : 0;
         var table = new List<byte>(); var cols = new List<byte>();
-        for (int i = 0; i < Map.Levels; i++) { table.AddRange(Map.EncodeDpi(dpiVals[i] / 10 * 10)); cols.AddRange(Map.EncodeColor(colors[i])); }
+        for (int i = 0; i < Map.Levels; i++)
+        {
+            // A stage you didn't change keeps the exact bytes it has.
+            bool same = Map.DpiOk(mem, i) && Map.DecodeDpi(mem, i) == dpiVals[i];
+            table.AddRange(same ? mem.Skip(Map.DpiTable + 4 * i).Take(4) : Map.EncodeDpi(Map.SnapDpi(dpiVals[i])));
+            cols.AddRange(Map.EncodeColor(colors[i]));
+        }
         var sensor = SensorWrites();
         int writes = 0;
         bool ok = Do("Saving settings", m =>

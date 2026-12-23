@@ -33,7 +33,7 @@ Windows may warn about an unknown publisher: see the [code signing policy](#code
 
 ## Features
 
-- **DPI and polling rate:** up to 8 DPI stages with colours, and polling rates from 125 to 8000 Hz.
+- **DPI and polling rate:** up to 8 DPI stages with colours, from 100 to 45,000 DPI, and polling rates from 125 to 8000 Hz.
 - **Sensor settings:** mode, lift-off distance, High Performance mode, ripple control, angle snap, motion sync, debounce time and sleep time.
 - **Buttons:** remap the 5 buttons to any of these:
   - a mouse button;
