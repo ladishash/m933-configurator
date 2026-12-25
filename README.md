@@ -1,6 +1,6 @@
 # M933 Configurator
 
-An unofficial configurator for the **Redragon M933-ULT** wireless gaming mouse, for Windows, written from scratch in one C# file. It talks to the mouse over USB HID directly and doesn't need Redragon's software.
+This is an unofficial Windows app for setting up the **Redragon M933-ULT** wireless gaming mouse. It's written from scratch in one C# file and talks to the mouse directly over USB HID, so you don't need Redragon's software.
 
 > Not affiliated with or endorsed by Redragon. The protocol was worked out by reading the mouse's settings memory while changing one setting at a time in Redragon's app. Use at your own risk: the app backs up your settings before big changes, but you are writing to your mouse's memory.
 
@@ -14,65 +14,82 @@ An unofficial configurator for the **Redragon M933-ULT** wireless gaming mouse, 
 |---|---|
 | [![The Live test tab: the current polling rate and a chart of the last 20 seconds](docs/live-test.png)](docs/live-test.png) | [![The Settings tab: backup, battery, debounce, sleep time and factory reset](docs/settings.png)](docs/settings.png) |
 
-The screenshots show sample data, including the Live test readings.
+Everything in these screenshots is sample data, including the Live test readings.
 
 ## Install
 
-You need the Redragon M933-ULT and 64-bit Windows 10 or 11. Nothing else has to be installed.
+You need the Redragon M933-ULT and 64-bit Windows 10 or 11. You don't have to install anything else.
 
-1. Close Redragon's own app if it is running, so the two don't write to the mouse at once.
+1. If Redragon's own app is running, close it. Otherwise the two could write to the mouse at the same time.
 2. Download `M933-Setup-<version>.exe` from the [latest release](https://github.com/ladishash/m933-configurator/releases/latest).
 3. Run it, choose Install and approve the Windows administrator prompt.
 
-After that, you can open M933 from the Desktop or the Start menu without a prompt. It runs as administrator because that's the only way Windows gives the Live test enough priority to count a full 8000 Hz.
+After that you can open M933 from the Desktop or the Start menu, and Windows won't ask again. The app runs as administrator because that's the only way Windows gives the Live test enough priority to count a full 8000 Hz.
 
-Windows may warn about an unknown publisher: see the [code signing policy](#code-signing-policy).
+Windows may warn you about an unknown publisher. The [code signing policy](#code-signing-policy) explains why.
 
-To update, run the new version's Setup. Your settings are kept.
-
-To uninstall, remove M933 in Windows Settings > Apps > Installed apps. Your settings, battery log and backups stay in `%APPDATA%\M933`.
+To update, run the new version's Setup, and your settings are kept. To uninstall, remove M933 in Windows Settings > Apps > Installed apps. Your settings, battery log and backups stay in `%APPDATA%\M933`.
 
 ## Features
 
-- **DPI and polling rate:** up to 8 DPI stages with colours, from 100 to 45,000 DPI, and polling rates from 125 to 8000 Hz.
-- **Sensor settings:** mode, lift-off distance, High Performance mode, ripple control, angle snap, motion sync, debounce time and sleep time.
-- **Buttons:** each of the 5 buttons can be a mouse button, a keyboard shortcut, a media key, a macro or a fire key (rapid left click). It can also scroll in any of the four directions, change the DPI (loop, up, down or lock), switch the polling rate, or do nothing. The app won't let you remove left click from every button, so you can't lock yourself out.
-- **Macro recorder:** up to 70 steps, with a fixed delay or your real timing. A macro plays once, a set number of times, while held, or until the button is pressed again.
-- **Auto rate:** uses your gaming rate while a fullscreen game is in front and a lower rate the rest of the time, to save battery. The USB cable has its own rate. The gaming rate kicks in within about 4 seconds. To avoid needless writes to the mouse's memory, the app keeps that rate when you alt-tab, until the game closes or you've used the mouse for 15 seconds in another app. In a chat app you get a minute (Discord, WhatsApp and others; `chatApps=` in `settings.ini` changes the list). Typing doesn't count, because a still mouse uses little battery. If you turn on the low battery saver, the rate stays at 1000 Hz or less once the battery drops below a level you choose, until you charge the mouse.
-- **Quick presets:** three one-click presets for rate, mode, motion sync and sleep. Use the gear button next to a preset to change it.
-- **Battery:** the percent is worked out from the voltage, the same way Redragon's driver does it (a 21-point table plus smoothing). The app only reads it right after the mouse moves, so it never wakes an idle mouse. The tray shows the percent and warns you when it's low. The app also keeps a battery log, which it uses to estimate the hours of use left.
-- **Live test:** a polling-rate meter using raw input.
-- **Backup:** back up and restore settings, including the macros and shortcuts your buttons use, and reset to factory defaults. Older backups, which hold settings only, still work.
-- **CLI:** `M933cli.exe` for scripting.
+### DPI, polling rate and sensor
+
+You can set up to 8 DPI stages from 100 to 45,000 DPI, each with its own colour, and a polling rate from 125 to 8000 Hz. For the sensor you can change the mode, lift-off distance, High Performance mode, ripple control, angle snap, motion sync, debounce time and sleep time.
+
+If you don't want to go through all of that, there are three quick presets that set the rate, mode, motion sync and sleep in one click. The gear button next to a preset lets you change it.
+
+### Buttons and macros
+
+Each of the 5 buttons can be a mouse button, a keyboard shortcut, a media key, a macro or a fire key (rapid left click). A button can also scroll up, down, left or right, change the DPI (loop, up, down or lock), switch the polling rate, or do nothing. The app won't let you remove left click from every button, so you can't lock yourself out.
+
+Macros can have up to 70 steps, with a fixed delay or your real timing. You can play one once, a set number of times, while you hold the button, or until you press it again.
+
+### Auto rate
+
+To save battery, the app uses your gaming rate while a fullscreen game is in front and a lower rate the rest of the time. The USB cable has its own rate.
+
+It switches to the gaming rate within about 4 seconds. If you alt-tab, it doesn't switch back right away, because that would mean needless writes to the mouse's memory. It waits until the game closes or you've used the mouse for 15 seconds in another app. In a chat app like Discord or WhatsApp you get a minute, and you can change which apps count with `chatApps=` in `settings.ini`. Typing doesn't count, because a still mouse uses little battery.
+
+There's also a low battery saver. Once the battery drops below a level you choose, it holds the rate at 1000 Hz or less until you charge the mouse.
+
+### Battery
+
+The app works out the battery percent from the voltage, the same way Redragon's driver does it (a 21-point table plus smoothing). It only reads it right after the mouse moves, so it never wakes an idle mouse. You can see the percent in the tray, and you get a warning when it's low. The app also keeps a battery log and uses it to estimate how many hours you have left.
+
+### Everything else
+
+- The Live test measures your polling rate using raw input.
+- You can back up and restore your settings, including the macros and shortcuts your buttons use, or reset the mouse to factory defaults. Older backups that only hold settings still work.
+- If you want to script it, use `M933cli.exe`.
 
 ## Files
 
 | Path | What it is |
 |---|---|
-| `configurator/M933.cs` | The whole app: the WinForms GUI and the CLI in one file. |
+| `configurator/M933.cs` | The whole app, with the WinForms GUI and the CLI in one file. |
 | `configurator/Setup.cs` | The installer. It carries the built app and runs `install-m933.ps1`. |
-| `configurator/install-m933.ps1` | Installs to Program Files and registers scheduled tasks so the app runs as admin without a prompt. |
+| `configurator/install-m933.ps1` | Installs to Program Files and registers scheduled tasks, so the app runs as admin without a prompt. |
 | `configurator/setup-8k-meter.ps1` | Sets up the separate accurate 8 kHz meter for Windows accounts that aren't administrators. |
 | `build.ps1` | Builds everything. |
 | `tests/setup.ps1` | Installs, starts, updates and removes M933 on a clean machine. GitHub runs it on every change. |
 | `art/` | The script that draws the icon. |
-| `configurator/dumps/` | Memory dumps taken while changing one setting at a time. This is how the protocol was decoded. |
+| `configurator/dumps/` | Memory dumps taken while changing one setting at a time. That's how the protocol was decoded. |
 | `native/` | Small tools that count HID and raw-input reports. `RawRate.cs` is also the app's accurate meter, `M933Meter.exe`. |
-| `docs/` | Screenshots for this README. |
-| `index.html` | A browser-based mouse polling-rate tester. |
+| `docs/` | The screenshots on this page. |
+| `index.html` | A mouse polling-rate tester that runs in your browser. |
 | `backup/` | Scripts that add the OM76 sensor to the Mode Select and LOD lists in Redragon's app. |
 
 ## Build
 
-You only need the .NET Framework 4 compiler that comes with Windows:
+All you need is the .NET Framework 4 compiler that comes with Windows:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-This makes `M933.exe`, `M933cli.exe` and `M933Meter.exe` in `configurator` and the installer in `build`.
+You'll find `M933.exe`, `M933cli.exe` and `M933Meter.exe` in `configurator`, and the installer in `build`.
 
-Optionally, put your own `redragon.ico` (icon) or `redragon.png` (mouse picture, 205x383) next to `M933.exe` to use them instead of the built-in ones.
+If you want your own icon or mouse picture, put a `redragon.ico` (icon) or `redragon.png` (mouse picture, 205x383) next to `M933.exe`. The app uses those over the built-in ones.
 
 ## CLI
 
@@ -84,11 +101,11 @@ M933cli.exe battery           # raw battery reply, plus the percent from the vol
 M933cli.exe dump [file] [len] # dump settings memory (len in hex)
 ```
 
-The wireless mouse answers only for about 10 seconds after it last moved, so keep it moving while you run commands.
+On wireless, the mouse only answers for about 10 seconds after it last moved, so keep moving it while you run commands.
 
 ## Protocol notes
 
-USB IDs: VID `3554`. PID `FB35` is the 2.4 GHz receiver and `FB36` is the USB cable.
+The USB vendor ID is VID `3554`. PID `FB35` is the 2.4 GHz receiver and `FB36` is the USB cable.
 
 Packets are 17 bytes on the vendor HID collection:
 
@@ -96,7 +113,7 @@ Packets are 17 bytes on the vendor HID collection:
 08 cmd 00 addrHi addrLo len data[10] check
 ```
 
-The check byte makes the 16 bytes before it sum to `0x55`.
+The check byte makes the 16 bytes before it add up to `0x55`.
 
 | Command | Meaning |
 |---|---|
@@ -111,11 +128,11 @@ The check byte makes the 16 bytes before it sum to `0x55`.
 | `0x100–0x2FF` | Key-combo and media-key blocks, `0x20` bytes per button. |
 | `0x300–0x1AFF` | Macros, `0x180` bytes per button. |
 
-The full encodings are in comments in `M933.cs`.
+The comments in `M933.cs` have the full encodings.
 
 ## Code signing policy
 
-Releases aren't code-signed, so Windows shows an unknown publisher and may warn before the first start. [SignPath Foundation](https://signpath.org/), which signs open-source projects for free, didn't accept the first application. I may reapply later.
+Releases aren't code-signed, so Windows shows an unknown publisher and may warn you before the first start. [SignPath Foundation](https://signpath.org/) signs open-source projects for free, but they didn't accept my first application. I may reapply later.
 
 - **Where releases come from:** from version 1.1.0, GitHub builds every release from the source in this repo ([workflow](.github/workflows/build.yml)). You can check a download with `gh attestation verify M933-Setup-<version>.exe --repo ladishash/m933-configurator`.
 - **Committers and reviewers:** [ladishash](https://github.com/ladishash)
