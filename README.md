@@ -115,7 +115,7 @@ The full encodings are in comments in `M933.cs`.
 
 ## Code signing policy
 
-Releases aren't code-signed yet, so Windows shows an unknown publisher and may warn before the first start. The plan is to apply to [SignPath Foundation](https://signpath.org/), which signs open-source projects for free.
+Releases aren't code-signed, so Windows shows an unknown publisher and may warn before the first start. [SignPath Foundation](https://signpath.org/), which signs open-source projects for free, didn't accept the first application. I may reapply later.
 
 - **Where releases come from:** from version 1.1.0, GitHub builds every release from the source in this repo ([workflow](.github/workflows/build.yml)). You can check a download with `gh attestation verify M933-Setup-<version>.exe --repo ladishash/m933-configurator`.
 - **Committers and reviewers:** [ladishash](https://github.com/ladishash)
