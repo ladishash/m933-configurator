@@ -24,34 +24,23 @@ You need the Redragon M933-ULT and 64-bit Windows 10 or 11. Nothing else has to 
 2. Download `M933-Setup-<version>.exe` from the [latest release](https://github.com/ladishash/m933-configurator/releases/latest).
 3. Run it, choose Install and approve the Windows administrator prompt.
 
-After that, M933 opens from the Desktop or the Start menu with no prompt. It runs as administrator because Windows only gives the Live test enough priority to count a full 8000 Hz that way.
+After that, you can open M933 from the Desktop or the Start menu without a prompt. It runs as administrator because that's the only way Windows gives the Live test enough priority to count a full 8000 Hz.
 
 Windows may warn about an unknown publisher: see the [code signing policy](#code-signing-policy).
 
-- **Update:** run the new version's Setup. Your settings are kept.
-- **Uninstall:** remove M933 in Windows Settings > Apps > Installed apps. Settings, the battery log and backups stay in `%APPDATA%\M933`.
+To update, run the new version's Setup. Your settings are kept.
+
+To uninstall, remove M933 in Windows Settings > Apps > Installed apps. Your settings, battery log and backups stay in `%APPDATA%\M933`.
 
 ## Features
 
 - **DPI and polling rate:** up to 8 DPI stages with colours, from 100 to 45,000 DPI, and polling rates from 125 to 8000 Hz.
 - **Sensor settings:** mode, lift-off distance, High Performance mode, ripple control, angle snap, motion sync, debounce time and sleep time.
-- **Buttons:** remap the 5 buttons to any of these:
-  - a mouse button;
-  - DPI loop, DPI up or DPI down;
-  - scroll up, down, left or right;
-  - fire key (rapid left click);
-  - a keyboard shortcut;
-  - a media key;
-  - a macro;
-  - polling rate switch;
-  - DPI lock;
-  - disabled.
-
-  Left click can't be removed from every button, so you can't lock yourself out.
+- **Buttons:** each of the 5 buttons can be a mouse button, a keyboard shortcut, a media key, a macro or a fire key (rapid left click). It can also scroll in any of the four directions, change the DPI (loop, up, down or lock), switch the polling rate, or do nothing. The app won't let you remove left click from every button, so you can't lock yourself out.
 - **Macro recorder:** up to 70 steps, with a fixed delay or your real timing. A macro plays once, a set number of times, while held, or until the button is pressed again.
-- **Auto rate:** switches to your gaming rate while a fullscreen game is in front and a lower rate otherwise, to save battery. On the USB cable it uses a separate cable rate. To avoid needless writes to the mouse's memory, it switches to the gaming rate within about 4 seconds but keeps it when you alt-tab, until the game closes or the mouse has been in use for 15 seconds in another app, or a minute in a chat app (Discord, WhatsApp and others; `chatApps=` in `settings.ini` changes the list). Typing doesn't count, because a still mouse uses little battery. With the low battery saver, it holds 1000 Hz or less below a level you choose until you charge the mouse.
-- **Quick presets:** three one-click presets for rate, mode, motion sync and sleep. Each one can be changed with the gear button next to it.
-- **Battery:** the percent is worked out from the voltage, the same way Redragon's driver does it (a 21-point table plus smoothing). It reads only right after the mouse moves, so an idle mouse is never woken. It shows in the tray with low-battery warnings, keeps a battery log and estimates the hours of use left from it.
+- **Auto rate:** uses your gaming rate while a fullscreen game is in front and a lower rate the rest of the time, to save battery. The USB cable has its own rate. The gaming rate kicks in within about 4 seconds. To avoid needless writes to the mouse's memory, the app keeps that rate when you alt-tab, until the game closes or you've used the mouse for 15 seconds in another app. In a chat app you get a minute (Discord, WhatsApp and others; `chatApps=` in `settings.ini` changes the list). Typing doesn't count, because a still mouse uses little battery. If you turn on the low battery saver, the rate stays at 1000 Hz or less once the battery drops below a level you choose, until you charge the mouse.
+- **Quick presets:** three one-click presets for rate, mode, motion sync and sleep. Use the gear button next to a preset to change it.
+- **Battery:** the percent is worked out from the voltage, the same way Redragon's driver does it (a 21-point table plus smoothing). The app only reads it right after the mouse moves, so it never wakes an idle mouse. The tray shows the percent and warns you when it's low. The app also keeps a battery log, which it uses to estimate the hours of use left.
 - **Live test:** a polling-rate meter using raw input.
 - **Backup:** back up and restore settings, including the macros and shortcuts your buttons use, and reset to factory defaults. Older backups, which hold settings only, still work.
 - **CLI:** `M933cli.exe` for scripting.
